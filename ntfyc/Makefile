@@ -19,7 +19,7 @@ OBJ := src/ntfyc_proto.o src/ntfyc_http.o build/cJSON.o
 TESTS := build/test_proto
 EXAMPLES := build/publish_demo build/sub_demo
 
-.PHONY: all dirs test examples clean
+.PHONY: all dirs test examples clean vobjs vtest c3-test c3-check
 
 all: dirs $(TESTS) $(EXAMPLES)
 
@@ -42,6 +42,20 @@ test: dirs $(TESTS)
 	@set -e; for t in $(TESTS); do echo "==> $$t"; ./$$t; done; echo "ALL TESTS PASSED"
 
 examples: dirs $(EXAMPLES)
+
+vobjs: $(OBJ)
+
+vtest: vobjs
+	v -stats test .
+
+c3-test: vobjs
+	@mkdir -p build/c3
+	@ar rcs build/c3/libntfyc.a $(OBJ)
+	@c3c compile-test ntfyc.c3 ntfyc_test.c3 \
+		-L build/c3 -l ntfyc -l curl -l pthread \
+		-o build/c3/ntfyc_c3_test
+
+c3-check: c3-test
 
 clean:
 	rm -f src/*.o $(TESTS) $(EXAMPLES)
