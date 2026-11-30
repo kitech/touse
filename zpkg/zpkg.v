@@ -72,6 +72,23 @@ mut:
 	recursive bool = false
 }
 
+struct CacheInfo {
+	name string
+	path string
+	kind string
+}
+
+struct CacheFile {
+	name  string
+	size  i64
+	mtime i64
+}
+
+struct CacheConfig {
+mut:
+	max int = 10
+}
+
 struct PkgEntry {
 	name string
 mut:
@@ -728,6 +745,233 @@ fn get_vcpkg_cache_size() string {
 	out := os.execute(cmd).output.trim_space()
 	if out.len == 0 || out == '0' { return '' }
 	return human_size(out.i64())
+}
+
+fn cache_query(cmd string) string {
+	return os.execute('${cmd} 2>/dev/null').output.trim_space()
+}
+
+fn cache_abs_path(p string) string {
+	if p.len == 0 { return '' }
+	if p.starts_with('/') { return p }
+	return '/${p}'
+}
+
+fn resolve_cache_path(name string) string {
+	match name {
+		'apt' {
+			raw := cache_query('apt-config shell CACHE Dir::Cache ARCH Dir::Cache::Archives')
+			mut base := ''
+			mut arch := ''
+			for line in raw.split_into_lines() {
+				t := line.trim_space()
+				if t.starts_with('CACHE=') { base = t['CACHE='.len..].trim("'") }
+				if t.starts_with('ARCH=') { arch = t['ARCH='.len..].trim("'") }
+			}
+			if base.len == 0 { base = 'var/cache/apt' }
+			if arch.len == 0 { arch = 'archives' }
+			base = cache_abs_path(base)
+			if arch.starts_with('/') { return arch }
+			return '${base.trim_right('/')}/${arch.trim('/')}'
+		}
+		'pacman' {
+			out := cache_query('pacman-conf CacheDir')
+			if out.len > 0 {
+				for line in out.split_into_lines() {
+					p := line.trim_space()
+					if p.len > 0 { return p }
+				}
+			}
+			return '/var/cache/pacman/pkg'
+		}
+		'vcpkg' {
+			p := os.getenv('VCPKG_DEFAULT_BINARY_CACHE')
+			if p.len > 0 { return p }
+			xdg := os.getenv('XDG_CACHE_HOME')
+			if xdg.len > 0 { return '${xdg}/vcpkg/archives' }
+			home := os.getenv('HOME')
+			if home.len > 0 { return '${home}/.cache/vcpkg/archives' }
+			return ''
+		}
+		'brew' {
+			out := cache_query('brew --cache')
+			if out.len > 0 { return out.split_into_lines()[0].trim_space() }
+			p := os.getenv('HOMEBREW_CACHE')
+			if p.len > 0 { return p }
+			if os.user_os() == 'macos' {
+				home := os.getenv('HOME')
+				if home.len > 0 { return '${home}/Library/Caches/Homebrew' }
+			}
+			return '${os.cache_dir()}/Homebrew'
+		}
+		'port' { return '/opt/local/var/macports/distfiles' }
+		'rpm' {
+			for p in ['/var/cache/dnf', '/var/cache/yum', '${os.home_dir()}/.cache/dnf'] {
+				if os.exists(p) { return p }
+			}
+			return '/var/cache/dnf'
+		}
+		'apk' { return '/var/cache/apk' }
+		'pkg (Termux)' {
+			p := os.getenv('PREFIX')
+			if p.len > 0 { return '${p}/var/cache/apt/archives' }
+			return resolve_cache_path('apt')
+		}
+		else { return '' }
+	}
+}
+
+fn get_cache_infos() []CacheInfo {
+	mut out := []CacheInfo{}
+	for m in managers {
+		p := resolve_cache_path(m.name)
+		if p.len == 0 { continue }
+		out << CacheInfo{name: m.name, path: p, kind: 'bin'}
+	}
+	root := get_vcpkg_root()
+	if root.len > 0 {
+		dl := os.getenv('VCPKG_DOWNLOADS')
+		if dl.len == 0 { dl = '${root}/downloads' }
+		out << CacheInfo{name: 'vcpkg-buildtrees', path: '${root}/buildtrees', kind: 'build'}
+		out << CacheInfo{name: 'vcpkg-packages', path: '${root}/packages', kind: 'build'}
+		out << CacheInfo{name: 'vcpkg-downloads', path: dl, kind: 'build'}
+	}
+	return out
+}
+
+fn cache_targets(args []string) []CacheInfo {
+	all := get_cache_infos()
+	mut out := []CacheInfo{}
+	for ci in all {
+		if args.len == 0 || ci.name in args { out << ci }
+	}
+	if args.len > 0 && out.len == 0 {
+		mut names := []string{}
+		for ci in all { names << ci.name }
+		eprintln('错误: 未知的缓存项: ${args.join(', ')}')
+		eprintln('可用: ${names.join(', ')}')
+		exit(1)
+	}
+	return out
+}
+
+fn collect_cache_files(path string) []CacheFile {
+	mut out := []CacheFile{}
+	if path.len == 0 || !os.is_dir(path) { return out }
+	mut dirs := [path]
+	for dirs.len > 0 {
+		dir := dirs.pop()
+		names := os.ls(dir) or { continue }
+		for n in names {
+			p := '${dir.trim_right('/')}/${n}'
+			st := os.lstat(p) or { continue }
+			if os.is_dir(p) {
+				dirs << p
+				continue
+			}
+			if os.is_link(p) { continue }
+			out << CacheFile{name: n, size: i64(st.size), mtime: st.mtime}
+		}
+	}
+	return out
+}
+
+fn handle_cache_dir(args []string) {
+	targets := cache_targets(args)
+	mut name_w := 4
+	for ci in targets {
+		if ci.name.len > name_w { name_w = ci.name.len }
+	}
+	for ci in targets {
+		pad := ' '.repeat(name_w - ci.name.len)
+		println('[${ci.kind}] ${ci.name}${pad}  ${ci.path}')
+	}
+}
+
+fn handle_cache_du(args []string) {
+	targets := cache_targets(args)
+	mut name_w := 4
+	for ci in targets {
+		if ci.name.len > name_w { name_w = ci.name.len }
+	}
+	mut has_bin := false
+	mut has_build := false
+	for ci in targets {
+		if ci.kind == 'build' { has_build = true } else { has_bin = true }
+	}
+	mut total := i64(0)
+	mut total_files := 0
+	mut bin_bytes := i64(0)
+	mut bin_files := 0
+	mut build_bytes := i64(0)
+	mut build_files := 0
+	for ci in targets {
+		pad := ' '.repeat(name_w - ci.name.len)
+		if !os.is_dir(ci.path) {
+			println('[${ci.kind}] ${ci.name}${pad}  (目录不存在)')
+			continue
+		}
+		files := collect_cache_files(ci.path)
+		mut bytes := i64(0)
+		for f in files { bytes += f.size }
+		total += bytes
+		total_files += files.len
+		if ci.kind == 'build' {
+			build_bytes += bytes
+			build_files += files.len
+		} else {
+			bin_bytes += bytes
+			bin_files += files.len
+		}
+		println('[${ci.kind}] ${ci.name}${pad}  ${human_size(bytes)}  (${files.len} 个文件)')
+	}
+	if has_bin {
+		println('--- bin 小计: ${human_size(bin_bytes)}  (${bin_files} 个文件) ---')
+	}
+	if has_build {
+		println('--- build 小计: ${human_size(build_bytes)}  (${build_files} 个文件) ---')
+	}
+	println('--- 合计: ${human_size(total)}  (${total_files} 个文件) ---')
+}
+
+fn handle_cache_ls(args []string) {
+	sanitized := preprocess_max_arg(normalize_args(args))
+	mut cfg, no_matches := flag.to_struct[CacheConfig](sanitized, skip: 0, style: .long) or {
+		eprintln('参数错误: ${err}')
+		exit(1)
+	}
+	if cfg.max < -1 {
+		eprintln('无效的 max: ${cfg.max}，必须 >= -1')
+		exit(1)
+	}
+	targets := cache_targets(no_matches)
+	for ci in targets {
+		println('')
+		println('========== [${ci.kind}] [${ci.name}] ${ci.path} ==========')
+		if !os.is_dir(ci.path) {
+			println('  (目录不存在)')
+			continue
+		}
+		files := collect_cache_files(ci.path)
+		if files.len == 0 {
+			println('  (无缓存文件)')
+			continue
+		}
+		files.sort_with_compare(fn (a &CacheFile, b &CacheFile) int {
+			return natural_cmp(a.name, b.name)
+		})
+		shown := if cfg.max >= 0 && files.len > cfg.max { files[..cfg.max] } else { files }
+		idx_w := shown.len.str().len
+		for i, f in shown {
+			num := '${i + 1}'
+			idx := ' '.repeat(idx_w - num.len) + num
+			tm := time.unix(f.mtime).strftime('%Y-%m-%d %H:%M')
+			println('${idx}. ${human_size(f.size)}  ${tm}  ${f.name}')
+		}
+		if shown.len < files.len {
+			println('  ... (还有 ${files.len - shown.len} 个，使用 --max=-1 显示全部)')
+		}
+	}
 }
 
 // ==================== 各包管理器的 list 实现 ====================
@@ -2370,7 +2614,7 @@ fn handle_vcpkg_info(query string) string {
 
 fn main() {
 	if os.args.len < 2 {
-		eprintln('用法: zpkg <search|info|netso|list|upable|syncn|addn|deln|upgraden|fetch|files> [参数]')
+		eprintln('用法: zpkg <search|info|netso|list|upable|syncn|addn|deln|upgraden|fetch|files|cache-dir|cache-du|cache-ls> [参数]')
 		eprintln('')
 		eprintln('子命令:')
 		eprintln('  search <关键词>          在所有包管理器中搜索包（已安装的会在行尾标记 [installed]）')
@@ -2384,6 +2628,9 @@ fn main() {
 		eprintln('  upgraden                 模拟全量更新所有可升级包，预览影响而不实际执行')
 		eprintln('  fetch <包名>             下载包（不安装）')
 		eprintln('  files <包名>             列出包安装的文件')
+		eprintln('  cache-dir [缓存项...]    打印 bin/build 缓存路径')
+		eprintln('  cache-du [缓存项...]     统计 bin/build 缓存目录占用')
+		eprintln('  cache-ls [缓存项...]     列出 bin/build 缓存文件（-m/--max 控制数量）')
 		eprintln('')
 		eprintln('list 参数:')
 		eprintln('  -s, --sort <mode>        排序方式（默认: natural）')
@@ -2426,6 +2673,10 @@ fn main() {
 		eprintln('  zpkg files curl')
 		eprintln('  zpkg netso hello')
 		eprintln('  zpkg netso json --max 5 --sites nix,pypi')
+		eprintln('  zpkg cache-dir')
+		eprintln('  zpkg cache-du pacman')
+		eprintln('  zpkg cache-du vcpkg-buildtrees')
+		eprintln('  zpkg cache-ls apt -m 5')
 		exit(1)
 	}
 
@@ -2442,6 +2693,9 @@ fn main() {
 		'upgraden' { handle_upgraden(rest) }
 		'fetch' { handle_fetch(rest) }
 		'files' { handle_files(rest) }
+		'cache-dir' { handle_cache_dir(rest) }
+		'cache-du' { handle_cache_du(rest) }
+		'cache-ls' { handle_cache_ls(rest) }
 		'search', 'info' {
 			if rest.len < 1 {
 				eprintln('错误: ${subcmd} 需要一个包名或关键词')
