@@ -7,6 +7,8 @@ Mozilla Web Push / Autopush 的 C SDK（源码形式交付）。
 - 依赖：OpenSSL + libcurl（运行期检测，最低 `7.86.0`，WS 接收需 `ws/wss` 支持）。
 - JSON：内置 vendored `cJSON`（MIT，`third_party/cJSON.c,h`）。
 - 交付形式：SDK 源码，不产动态库/静态库；直接把 `include/`、`src/`、`third_party/` 加入你的项目源码树编译。
+- V 封装：同目录提供单文件 `pushc.v`，通过 C 绑定复用该实现。
+- C3 封装：同目录提供单文件 `pushc.c3`，通过 C 绑定复用该实现。
 
 ## 目录
 
@@ -19,6 +21,9 @@ pushc/
   src/pushc_transport.c    # curl 运行期检测/HTTP 发送/WS 接收
   third_party/cJSON.c
   third_party/cJSON.h
+  pushc.v                 # V 封装（单文件）
+  pushc_test.v            # V 测试
+  pushc.c3                # C3 封装（单文件）
   tests/
   examples/
   Makefile                 # 仅用于本仓库验证，不是 CMake
@@ -29,6 +34,10 @@ pushc/
 ```bash
 make test      # 编译并运行单元测试
 make examples  # 编译 demo
+make vobjs     # 编译 V 封装所需 C 对象文件
+make vtest     # 运行 V 测试（依赖 vobjs）
+make c3-test   # 编译并运行 C3 @test 测试
+make c3-check  # c3-test 别名
 make clean
 ```
 
@@ -123,6 +132,42 @@ pushc_ws_close(ws);
 - `pushc_vapid_build_auth`：构造 VAPID `Authorization`/`Crypto-Key` 头。
 - `pushc_webpush_send`：发送 Web Push 请求。
 - `pushc_ws_*`：Autopush WebSocket 连接、hello/register/unregister/recv/ack/ping/close。
+
+## V 封装
+
+`pushc.v` 为单文件 V 封装，直接绑定 C SDK，不重复实现加密/协议。
+
+```bash
+cd /home/gzleo/aprog/touse/pushc
+make vobjs
+v test .
+```
+
+```v
+import pushc
+
+sub := pushc.generate_sub_keys()!
+vapid := pushc.generate_vapid_keys()!
+resp := pushc.send(pushc.SendRequest{
+	endpoint: 'https://updates.push.services.mozilla.com/wpush/v2/...'
+	p256dh_b64url: '<p256dh>'
+	auth_b64url: '<auth>'
+	payload: 'hello'.bytes()
+	ttl: 60
+	vapid: vapid
+	vapid_sub: 'mailto:admin@example.com'
+})!
+println(resp.http_status)
+```
+
+## C3 封装
+
+`pushc.c3` 为单文件 C3 封装，直接绑定 C SDK。
+
+```bash
+cd /home/gzleo/aprog/touse/pushc
+make c3-test
+```
 
 ## 注意事项
 

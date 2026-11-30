@@ -6,6 +6,8 @@ main
 *.so
 *.dylib
 *.dll
+*.o
+*.a
 
 # Ignore binary output folders
 bin/

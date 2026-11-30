@@ -3,7 +3,8 @@ AR ?= ar
 PKG_CONFIG ?= pkg-config
 
 CFLAGS ?= -O2 -Wall -Wextra -Wpedantic -std=c11
-CPPFLAGS ?= -Iinclude -Isrc -Ithird_party
+CJSON_DIR := $(if $(wildcard third_party/cJSON.c),third_party,$(if $(wildcard src/cJSON/cJSON.c),src/cJSON,third_party))
+CPPFLAGS ?= -Iinclude -Isrc -Ithird_party -Isrc/cJSON
 LDFLAGS ?=
 LDLIBS ?=
 
@@ -26,7 +27,7 @@ SRC := \
 	src/pushc_crypto.c \
 	src/pushc_proto.c \
 	src/pushc_transport.c \
-	third_party/cJSON.c
+	$(CJSON_DIR)/cJSON.c
 
 OBJ := $(SRC:.c=.o)
 
@@ -42,7 +43,9 @@ EXAMPLES := \
 	build/send_demo \
 	build/recv_demo
 
-.PHONY: all test examples clean dirs
+VOBJS := $(OBJ)
+
+.PHONY: all test examples clean dirs vobjs vtest c3-check c3-test
 
 all: dirs $(TESTS) $(EXAMPLES)
 
@@ -70,6 +73,20 @@ test: dirs $(TESTS)
 	echo "ALL TESTS PASSED"
 
 examples: dirs $(EXAMPLES)
+
+vobjs: $(VOBJS)
+
+vtest: vobjs
+	v test .
+
+c3-test: vobjs
+	@mkdir -p build/c3
+	@ar rcs build/c3/libpushc.a $(OBJ)
+	@c3c compile-test pushc.c3 pushc_test.c3 \
+		-L build/c3 -l pushc -l ssl -l crypto -l curl -l pthread -l dl \
+		-o build/c3/pushc_c3_test
+
+c3-check: c3-test
 
 clean:
 	rm -f $(OBJ) $(TESTS) $(EXAMPLES)
