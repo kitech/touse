@@ -19,11 +19,16 @@ static void trim_crlf(char *s) {
 
 static int set_header(struct curl_slist **headers, const char *name, const char *value) {
     char h[4096];
+    int n;
+    struct curl_slist *next;
     if (!value) return 1;
     if (!ntfyc_header_safe(value) || !ntfyc_header_safe(name)) return 0;
-    snprintf(h, sizeof(h), "%s: %s", name, value);
-    *headers = curl_slist_append(*headers, h);
-    return *headers != NULL;
+    n = snprintf(h, sizeof(h), "%s: %s", name, value);
+    if (n < 0 || (size_t)n >= sizeof(h)) return 0;
+    next = curl_slist_append(*headers, h);
+    if (!next) return 0;
+    *headers = next;
+    return 1;
 }
 
 static int append_query(CURL *curl, ntfyc_buf *url, int *first, const char *key, const char *value) {
@@ -40,35 +45,155 @@ static int append_query(CURL *curl, ntfyc_buf *url, int *first, const char *key,
     return 1;
 }
 
-static char *build_base_topic_url(CURL *curl, const char *base_url, const char *topic, const char *suffix) {
+static int is_topic_space(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+char *ntfyc__build_topics_path(CURL *curl, const char *topics) {
+    const char *p;
+    ntfyc_buf out = {0};
+    int any = 0;
+
+    if (!curl || !topics) return NULL;
+    p = topics;
+    while (*p) {
+        const char *start;
+        const char *end;
+        char *seg;
+        char *esc;
+        size_t seg_len;
+
+        while (*p == ',' || is_topic_space(*p)) p++;
+        if (!*p) break;
+        start = p;
+        while (*p && *p != ',') p++;
+        end = p;
+        while (end > start && is_topic_space(end[-1])) end--;
+        if (end > start) {
+            seg_len = (size_t)(end - start);
+            seg = (char *)malloc(seg_len + 1);
+            if (!seg) { ntfyc_buf_free(&out); return NULL; }
+            memcpy(seg, start, seg_len);
+            seg[seg_len] = '\0';
+            esc = curl_easy_escape(curl, seg, 0);
+            free(seg);
+            if (!esc) { ntfyc_buf_free(&out); return NULL; }
+            if (any && !ntfyc_buf_append(&out, ",", 1)) { curl_free(esc); ntfyc_buf_free(&out); return NULL; }
+            if (!ntfyc_buf_append(&out, esc, strlen(esc))) { curl_free(esc); ntfyc_buf_free(&out); return NULL; }
+            curl_free(esc);
+            any = 1;
+        }
+        if (*p == ',') p++;
+    }
+    if (!any) { ntfyc_buf_free(&out); return NULL; }
+    return out.data;
+}
+
+char *ntfyc__build_base_topic_url(CURL *curl, const char *base_url, const char *topic, const char *suffix) {
     const char *b = (base_url && *base_url) ? base_url : "https://ntfy.sh";
     size_t bl = strlen(b);
     int need_slash = (bl > 0 && b[bl - 1] != '/');
-    char *esc_topic = NULL;
+    char *path = NULL;
     ntfyc_buf out = {0};
 
     if (!topic || !*topic) return NULL;
-    esc_topic = curl_easy_escape(curl, topic, 0);
-    if (!esc_topic) return NULL;
-    if (!ntfyc_buf_append(&out, b, bl)) { curl_free(esc_topic); return NULL; }
-    if (need_slash && !ntfyc_buf_append(&out, "/", 1)) { curl_free(esc_topic); ntfyc_buf_free(&out); return NULL; }
-    if (!ntfyc_buf_append(&out, esc_topic, strlen(esc_topic))) { curl_free(esc_topic); ntfyc_buf_free(&out); return NULL; }
-    curl_free(esc_topic);
+    path = ntfyc__build_topics_path(curl, topic);
+    if (!path) return NULL;
+    if (!ntfyc_buf_append(&out, b, bl)) { free(path); return NULL; }
+    if (need_slash && !ntfyc_buf_append(&out, "/", 1)) { free(path); ntfyc_buf_free(&out); return NULL; }
+    if (!ntfyc_buf_append(&out, path, strlen(path))) { free(path); ntfyc_buf_free(&out); return NULL; }
+    free(path);
     if (suffix && *suffix && !ntfyc_buf_append(&out, suffix, strlen(suffix))) { ntfyc_buf_free(&out); return NULL; }
     return out.data;
 }
 
-static void apply_auth(CURL *curl, struct curl_slist **headers, const char *token, const char *user, const char *pass) {
+static int apply_auth(CURL *curl, struct curl_slist **headers, const char *token, const char *user, const char *pass) {
     if (token && *token) {
         char h[2048];
-        if (ntfyc_header_safe(token)) {
-            snprintf(h, sizeof(h), "Authorization: Bearer %s", token);
-            *headers = curl_slist_append(*headers, h);
-        }
+        int n;
+        struct curl_slist *next;
+        if (!ntfyc_header_safe(token)) return 0;
+        n = snprintf(h, sizeof(h), "Authorization: Bearer %s", token);
+        if (n < 0 || (size_t)n >= sizeof(h)) return 0;
+        next = curl_slist_append(*headers, h);
+        if (!next) return 0;
+        *headers = next;
     } else if (user && *user) {
         curl_easy_setopt(curl, CURLOPT_USERNAME, user);
         curl_easy_setopt(curl, CURLOPT_PASSWORD, pass ? pass : "");
     }
+    return 1;
+}
+
+static int scheme_is(const char *url, const char *scheme) {
+    size_t i, n;
+    if (!url || !scheme) return 0;
+    n = strlen(scheme);
+    for (i = 0; i < n; i++) {
+        char c = url[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if (c != scheme[i]) return 0;
+    }
+    return url[n] == ':';
+}
+
+static const char *env_proxy(const char *lower, const char *upper) {
+    const char *v = getenv(lower);
+    if (v && v[0]) return v;
+    v = getenv(upper);
+    if (v && v[0]) return v;
+    return NULL;
+}
+
+const char *ntfyc__proxy_env_for_url(const char *url) {
+    const char *p;
+    if (!url) return NULL;
+    if (scheme_is(url, "wss")) {
+        p = env_proxy("wss_proxy", "WSS_PROXY");
+        if (p) return p;
+        p = env_proxy("https_proxy", "HTTPS_PROXY");
+        if (p) return p;
+    } else if (scheme_is(url, "ws")) {
+        p = env_proxy("ws_proxy", "WS_PROXY");
+        if (p) return p;
+        p = env_proxy("http_proxy", "HTTP_PROXY");
+        if (p) return p;
+    } else if (scheme_is(url, "https")) {
+        p = env_proxy("https_proxy", "HTTPS_PROXY");
+        if (p) return p;
+    } else {
+        p = env_proxy("http_proxy", "HTTP_PROXY");
+        if (p) return p;
+    }
+    return env_proxy("all_proxy", "ALL_PROXY");
+}
+
+static void apply_proxy(CURL *curl, const char *url, const char *proxy) {
+    const char *p;
+    if (proxy && *proxy) {
+        curl_easy_setopt(curl, CURLOPT_PROXY, proxy);
+        return;
+    }
+    p = ntfyc__proxy_env_for_url(url);
+    if (p) curl_easy_setopt(curl, CURLOPT_PROXY, p);
+}
+
+int ntfyc__parse_http_status(const char *line) {
+    const char *p;
+    int code = 0;
+    int digits = 0;
+    if (!line) return 0;
+    if (strncmp(line, "HTTP/", 5) != 0) return 0;
+    p = strchr(line, ' ');
+    if (!p) return 0;
+    while (*p == ' ') p++;
+    while (*p >= '0' && *p <= '9' && digits < 3) {
+        code = code * 10 + (*p - '0');
+        p++;
+        digits++;
+    }
+    if (digits != 3) return 0;
+    return code;
 }
 
 void ntfyc_publish_resp_free(ntfyc_publish_resp *resp) {
@@ -92,7 +217,7 @@ ntfyc_err ntfyc_publish(const ntfyc_publish_req *req, ntfyc_publish_resp *resp) 
 
     curl = curl_easy_init();
     if (!curl) return NTFYC_ERR_CURL;
-    url = build_base_topic_url(curl, req->base_url, req->topic, "");
+    url = ntfyc__build_base_topic_url(curl, req->base_url, req->topic, "");
     if (!url) { curl_easy_cleanup(curl); return NTFYC_ERR_INVALID; }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
@@ -101,9 +226,12 @@ ntfyc_err ntfyc_publish(const ntfyc_publish_req *req, ntfyc_publish_resp *resp) 
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)(req->message ? strlen(req->message) : 0));
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_buf_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     if (req->timeout_ms > 0) curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, req->timeout_ms);
+    apply_proxy(curl, url, req->proxy);
 
-    if (!set_header(&headers, "Title", req->title) ||
+    if (!set_header(&headers, "Content-Type", "text/plain; charset=utf-8") ||
+        !set_header(&headers, "Title", req->title) ||
         !set_header(&headers, "Tags", req->tags) ||
         !set_header(&headers, "Click", req->click) ||
         !set_header(&headers, "Icon", req->icon) ||
@@ -121,7 +249,7 @@ ntfyc_err ntfyc_publish(const ntfyc_publish_req *req, ntfyc_publish_resp *resp) 
         if (!set_header(&headers, "Priority", p)) { out = NTFYC_ERR_INVALID; goto done; }
     }
     if (req->markdown && !set_header(&headers, "Markdown", "yes")) { out = NTFYC_ERR_INVALID; goto done; }
-    apply_auth(curl, &headers, req->token, req->username, req->password);
+    if (!apply_auth(curl, &headers, req->token, req->username, req->password)) { out = NTFYC_ERR_INVALID; goto done; }
     if (headers) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
 
     rc = curl_easy_perform(curl);
@@ -162,6 +290,7 @@ typedef struct sub_stream_ctx {
     void *user;
     ntfyc_err err;
     int stop;
+    long http_status;
 } sub_stream_ctx;
 
 static int emit_line(sub_stream_ctx *ctx, char *line) {
@@ -178,10 +307,27 @@ static int emit_line(sub_stream_ctx *ctx, char *line) {
     return 0;
 }
 
+static size_t sub_header_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    sub_stream_ctx *ctx = (sub_stream_ctx *)userdata;
+    size_t n = size * nmemb;
+    char *line;
+    int code;
+
+    line = (char *)malloc(n + 1);
+    if (!line) { ctx->err = NTFYC_ERR_NOMEM; return 0; }
+    memcpy(line, ptr, n);
+    line[n] = '\0';
+    code = ntfyc__parse_http_status(line);
+    if (code > 0) ctx->http_status = code;
+    free(line);
+    return n;
+}
+
 static size_t sub_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
     sub_stream_ctx *ctx = (sub_stream_ctx *)userdata;
     size_t n = size * nmemb;
     size_t i;
+    if (ctx->http_status >= 300) return n;
     if (!ntfyc_buf_append(&ctx->line, ptr, n)) { ctx->err = NTFYC_ERR_NOMEM; return 0; }
     for (i = 0; i < ctx->line.len; i++) {
         if (ctx->line.data[i] == '\n') {
@@ -202,12 +348,12 @@ static size_t sub_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
     return n;
 }
 
-static char *build_sub_url(CURL *curl, const ntfyc_sub_req *req) {
+char *ntfyc__build_sub_url(CURL *curl, const ntfyc_sub_req *req) {
     ntfyc_buf url = {0};
     char *base;
     int first = 1;
     if (!req || !req->topic || !*req->topic) return NULL;
-    base = build_base_topic_url(curl, req->base_url, req->topic, "/json");
+    base = ntfyc__build_base_topic_url(curl, req->base_url, req->topic, "/json");
     if (!base) return NULL;
     url.data = base; url.len = strlen(base); url.cap = url.len + 1;
     if (!append_query(curl, &url, &first, "since", req->since)) { ntfyc_buf_free(&url); return NULL; }
@@ -238,18 +384,26 @@ ntfyc_err ntfyc_subscribe_json(const ntfyc_sub_req *req, ntfyc_msg_cb cb, void *
 
     curl = curl_easy_init();
     if (!curl) return NTFYC_ERR_CURL;
-    url = build_sub_url(curl, req);
+    url = ntfyc__build_sub_url(curl, req);
     if (!url) { curl_easy_cleanup(curl); return NTFYC_ERR_INVALID; }
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_HTTPGET, 1L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, sub_write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, sub_header_cb);
+    curl_easy_setopt(curl, CURLOPT_HEADERDATA, &ctx);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
     timeout_ms = req->timeout_ms;
     if (req->poll && timeout_ms <= 0) timeout_ms = 15000;
     if (timeout_ms > 0) curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, timeout_ms);
-    apply_auth(curl, &headers, req->token, req->username, req->password);
+    if (!apply_auth(curl, &headers, req->token, req->username, req->password)) {
+        curl_easy_cleanup(curl);
+        free(url);
+        return NTFYC_ERR_INVALID;
+    }
     if (headers) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    apply_proxy(curl, url, req->proxy);
 
     rc = curl_easy_perform(curl);
     if (rc == CURLE_OK) curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
@@ -263,6 +417,10 @@ ntfyc_err ntfyc_subscribe_json(const ntfyc_sub_req *req, ntfyc_msg_cb cb, void *
         ntfyc_buf_free(&ctx.line);
         if (ctx.err != NTFYC_OK) return ctx.err;
         return (rc == CURLE_OPERATION_TIMEDOUT) ? NTFYC_ERR_TIMEOUT : NTFYC_ERR_CURL;
+    }
+    if (ctx.http_status >= 300 || status >= 300) {
+        ntfyc_buf_free(&ctx.line);
+        return NTFYC_ERR_HTTP;
     }
     if (ctx.line.len > 0) emit_line(&ctx, ctx.line.data);
     ntfyc_buf_free(&ctx.line);

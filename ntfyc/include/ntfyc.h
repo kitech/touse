@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define NTFYC_VERSION "0.1.0"
+#define NTFYC_VERSION "0.2.0"
 
 typedef enum ntfyc_err {
     NTFYC_OK = 0,
@@ -55,6 +55,7 @@ typedef struct ntfyc_publish_req {
     const char *username;   /* basic auth, optional */
     const char *password;
     long timeout_ms;
+    const char *proxy;      /* explicit proxy; NULL/empty -> environment */
 } ntfyc_publish_req;
 
 typedef struct ntfyc_publish_resp {
@@ -80,6 +81,7 @@ typedef struct ntfyc_sub_req {
     const char *username;
     const char *password;
     long timeout_ms;        /* 0: stream default no timeout; poll default 15000 */
+    const char *proxy;      /* explicit proxy; NULL/empty -> environment */
 } ntfyc_sub_req;
 
 /* return 0 to continue, non-zero to stop subscription */

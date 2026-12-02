@@ -1,5 +1,6 @@
 #include "ntfyc.h"
 #include <stdio.h>
+#include <stdlib.h>
 
 int main(int argc, char **argv) {
     ntfyc_publish_req req = {0};
@@ -13,6 +14,7 @@ int main(int argc, char **argv) {
     req.topic = argv[1];
     req.message = argv[2];
     req.title = "ntfyc demo";
+    req.proxy = getenv("NTFYC_PROXY");
     rc = ntfyc_publish(&req, &resp);
     if (rc != NTFYC_OK) {
         fprintf(stderr, "publish failed: %s http=%ld\n", ntfyc_errstr(rc), resp.http_status);

@@ -49,6 +49,7 @@ pub struct C.ntfyc_publish_req {
 	username   &char
 	password   &char
 	timeout_ms i64
+	proxy      &char
 }
 
 @[typedef]
@@ -76,6 +77,7 @@ pub struct C.ntfyc_sub_req {
 	username        &char
 	password        &char
 	timeout_ms      i64
+	proxy           &char
 }
 
 fn C.ntfyc_errstr(err int) &char
@@ -86,6 +88,9 @@ fn C.ntfyc_parse_msg_json(json &char, out &C.ntfyc_msg) int
 fn C.ntfyc_poll(req &C.ntfyc_sub_req, msgs &&C.ntfyc_msg, nmsgs &usize) int
 fn C.ntfyc_msg_free(msg &C.ntfyc_msg)
 fn C.ntfyc_msgs_free(msgs &C.ntfyc_msg, nmsgs usize)
+fn C.ntfyc_subscribe_json(req &C.ntfyc_sub_req, cb NtfycMsgCb, user voidptr) int
+
+type NtfycMsgCb = fn (&C.ntfyc_msg, voidptr) int
 
 // ===== V types =====
 pub enum ErrCode as int {
@@ -135,6 +140,7 @@ pub:
 	username   string
 	password   string
 	timeout_ms i64
+	proxy      string
 }
 
 pub struct PublishResponse {
@@ -161,6 +167,7 @@ pub:
 	username        string
 	password        string
 	timeout_ms      i64
+	proxy           string
 }
 
 // ===== helpers =====
@@ -213,6 +220,19 @@ fn cmsg_to_message(m &C.ntfyc_msg) Message {
 	}
 }
 
+pub type MessageCallback = fn (Message) int
+
+struct CallbackCtx {
+	cb MessageCallback
+}
+
+@[callconv: cdecl]
+fn ntfyc_cb_bridge(m &C.ntfyc_msg, user voidptr) int {
+	ctx := unsafe { &CallbackCtx(user) }
+	msg := cmsg_to_message(m)
+	return ctx.cb(msg)
+}
+
 // ===== public API =====
 pub fn version() string {
 	return unsafe { C.ntfyc_version().vstring() }
@@ -259,6 +279,7 @@ pub fn publish(req PublishRequest) !PublishResponse {
 		username:   opt_str_to_cptr(req.username)
 		password:   opt_str_to_cptr(req.password)
 		timeout_ms: req.timeout_ms
+		proxy:      opt_str_to_cptr(req.proxy)
 	}
 	mut cresp := C.ntfyc_publish_resp{
 		id:   &char(unsafe { nil })
@@ -299,6 +320,7 @@ pub fn poll(req SubRequest) ![]Message {
 		username:        opt_str_to_cptr(req.username)
 		password:        opt_str_to_cptr(req.password)
 		timeout_ms:      req.timeout_ms
+		proxy:           opt_str_to_cptr(req.proxy)
 	}
 	mut msgs_ptr := &C.ntfyc_msg(unsafe { nil })
 	mut nmsgs := usize(0)
@@ -313,3 +335,28 @@ pub fn poll(req SubRequest) ![]Message {
 	}
 	return out
 }
+
+pub fn subscribe_json(req SubRequest, cb MessageCallback) ! {
+	mut ctx := CallbackCtx{
+		cb: cb
+	}
+	mut creq := C.ntfyc_sub_req{
+		base_url:        str_to_cptr(req.base_url)
+		topic:           str_to_cptr(req.topic)
+		since:           opt_str_to_cptr(req.since)
+		poll:            if req.poll { 1 } else { 0 }
+		sched:           if req.sched { 1 } else { 0 }
+		id_filter:       opt_str_to_cptr(req.id_filter)
+		message_filter:  opt_str_to_cptr(req.message_filter)
+		title_filter:    opt_str_to_cptr(req.title_filter)
+		priority_filter: opt_str_to_cptr(req.priority_filter)
+		tags_filter:     opt_str_to_cptr(req.tags_filter)
+		token:           opt_str_to_cptr(req.token)
+		username:        opt_str_to_cptr(req.username)
+		password:        opt_str_to_cptr(req.password)
+		timeout_ms:      req.timeout_ms
+		proxy:           opt_str_to_cptr(req.proxy)
+	}
+	check(C.ntfyc_subscribe_json(&creq, ntfyc_cb_bridge, voidptr(&ctx)))!
+}
+

@@ -46,6 +46,7 @@ struct PublishRequest
 	ZString username;
 	ZString password;
 	long timeout_ms;
+	ZString proxy;
 }
 
 struct PublishResponse
@@ -72,6 +73,7 @@ struct SubRequest
 	ZString username;
 	ZString password;
 	long timeout_ms;
+	ZString proxy;
 }
 
 // ===== C structs (layout-compatible) =====
@@ -110,6 +112,7 @@ struct CPublishReq
 	ZString username;
 	ZString password;
 	CLong timeout_ms;
+	ZString proxy;
 }
 
 struct CPublishResp
@@ -137,7 +140,11 @@ struct CSubReq
 	ZString username;
 	ZString password;
 	CLong timeout_ms;
+	ZString proxy;
 }
+
+alias NtfycMsgCb = fn CInt(CMsg*, void*);
+alias MessageCallback = fn CInt(Message*);
 
 // ===== C externs =====
 extern fn ZString ntfyc_errstr(CInt err);
@@ -148,6 +155,7 @@ extern fn CInt ntfyc_parse_msg_json(ZString json, CMsg* out);
 extern fn CInt ntfyc_poll(CSubReq* req, CMsg** msgs, usz* nmsgs);
 extern fn void ntfyc_msg_free(CMsg* msg);
 extern fn void ntfyc_msgs_free(CMsg* msgs, usz nmsgs);
+extern fn CInt ntfyc_subscribe_json(CSubReq* req, NtfycMsgCb cb, void* user);
 
 // ===== helpers =====
 fn void? check(CInt rc)
@@ -217,6 +225,19 @@ fn void Message.free(&self)
 	*self = {};
 }
 
+struct CallbackCtx
+{
+	MessageCallback cb;
+}
+
+fn CInt c_bridge(CMsg* m, void* user)
+{
+	CallbackCtx* ctx = (CallbackCtx*)user;
+	Message msg = msg_from_c(m);
+	defer msg.free();
+	return ctx.cb(&msg);
+}
+
 // ===== public API =====
 fn String version()
 {
@@ -264,6 +285,7 @@ fn PublishResponse? publish(PublishRequest req)
 		.username = req.username,
 		.password = req.password,
 		.timeout_ms = (CLong)req.timeout_ms,
+		.proxy = req.proxy,
 	};
 	CPublishResp cresp;
 	CInt rc = ntfyc_publish(&creq, &cresp);
@@ -301,6 +323,7 @@ fn Message[]? poll(SubRequest req)
 		.username = req.username,
 		.password = req.password,
 		.timeout_ms = (CLong)req.timeout_ms,
+		.proxy = req.proxy,
 	};
 	CMsg* cmsgs = null;
 	usz nmsgs = 0;
@@ -313,4 +336,29 @@ fn Message[]? poll(SubRequest req)
 	}
 	ntfyc_msgs_free(cmsgs, nmsgs);
 	return out;
+}
+
+fn void? subscribe_json(SubRequest req, MessageCallback cb)
+{
+	CallbackCtx ctx = {
+		.cb = cb,
+	};
+	CSubReq creq = {
+		.base_url = req.base_url,
+		.topic = req.topic,
+		.since = req.since,
+		.poll = req.poll ? 1 : 0,
+		.sched = req.sched ? 1 : 0,
+		.id_filter = req.id_filter,
+		.message_filter = req.message_filter,
+		.title_filter = req.title_filter,
+		.priority_filter = req.priority_filter,
+		.tags_filter = req.tags_filter,
+		.token = req.token,
+		.username = req.username,
+		.password = req.password,
+		.timeout_ms = (CLong)req.timeout_ms,
+		.proxy = req.proxy,
+	};
+	check(ntfyc_subscribe_json(&creq, (NtfycMsgCb)&c_bridge, (void*)&ctx))!;
 }

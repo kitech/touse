@@ -37,3 +37,33 @@ fn void test_parse_msg_json_bad() @test
 	msg.free();
 	assert(false, "expected parse error");
 }
+
+fn void test_proxy_fields() @test
+{
+	SubRequest sub = {
+		.topic = "t",
+		.proxy = "http://127.0.0.1:3128",
+	};
+	assert(sub.proxy == "http://127.0.0.1:3128");
+
+	PublishRequest pub = {
+		.topic = "t",
+		.proxy = "socks5://127.0.0.1:1080",
+	};
+	assert(pub.proxy == "socks5://127.0.0.1:1080");
+}
+
+fn CInt stop_cb(Message* m)
+{
+	return 1;
+}
+
+fn void test_subscribe_json_invalid() @test
+{
+	SubRequest req;
+	if (catch err = subscribe_json(req, &stop_cb))
+	{
+		return;
+	}
+	assert(false, "expected invalid argument error");
+}

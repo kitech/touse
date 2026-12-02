@@ -16,7 +16,7 @@ ALL_LIBS := $(LDFLAGS) $(CURL_LIBS) -lpthread
 SRC := src/ntfyc_proto.c src/ntfyc_http.c ../3rdparty/cJSON/cJSON.c
 OBJ := src/ntfyc_proto.o src/ntfyc_http.o build/cJSON.o
 
-TESTS := build/test_proto
+TESTS := build/test_proto build/test_transport
 EXAMPLES := build/publish_demo build/sub_demo
 
 .PHONY: all dirs test examples clean vobjs vtest c3-test c3-check
