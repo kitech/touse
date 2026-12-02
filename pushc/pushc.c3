@@ -10,7 +10,7 @@ module pushc;
 import std::io;
 import std::core::mem;
 
-faultdef INVALID, NOMEM, CRYPTO, CURL, PROTO, STATE, UNSUPPORTED, TIMEOUT, CLOSED, IO, UNKNOWN;
+faultdef INVALID, NOMEM, CRYPTO, CURL, PROTO, STATE, UNSUPPORTED, TIMEOUT, CLOSED, IO, LIMIT, UNKNOWN;
 
 enum MsgType : int
 {
@@ -19,6 +19,7 @@ enum MsgType : int
 	PING,
 	REGISTER,
 	HELLO,
+	ERROR,
 }
 
 struct CurlInfo
@@ -56,6 +57,7 @@ struct SendRequest
 	VapidKeys* vapid;
 	ZString vapid_sub;
 	long timeout_ms;
+	ZString proxy;
 }
 
 struct SendResponse
@@ -71,6 +73,12 @@ struct Message
 	String version;
 	char[] data;
 	String raw_json;
+}
+
+struct Ack
+{
+	String chid;
+	String version;
 }
 
 struct Ws
@@ -102,6 +110,7 @@ struct CSendReq
 	VapidKeys* vapid;
 	ZString vapid_sub;
 	CLong timeout_ms;
+	ZString proxy;
 }
 
 struct CSendResp
@@ -116,6 +125,7 @@ struct CWsCfg
 	ZString endpoint;
 	CLong connect_timeout_ms;
 	ZString user_agent;
+	ZString proxy;
 }
 
 struct CMsg
@@ -126,6 +136,12 @@ struct CMsg
 	char* data;
 	usz data_len;
 	ZString raw_json;
+}
+
+struct CAck
+{
+	ZString chid;
+	ZString version;
 }
 
 // ===== C externs =====
@@ -151,10 +167,16 @@ extern fn void pushc_send_resp_free(CSendResp* resp);
 
 extern fn CInt pushc_ws_connect(CWsCfg* cfg, void** out);
 extern fn CInt pushc_ws_hello(void* ws, ZString uaid, char* uaid_out, usz uaid_out_cap);
+extern fn CInt pushc_ws_hello_ex(void* ws, ZString uaid, ZString* channel_ids, usz n_channel_ids, char* uaid_out, usz uaid_out_cap, CLong timeout_ms);
+extern fn CInt pushc_ws_uaid_changed(void* ws);
+extern fn ZString pushc_ws_uaid(void* ws);
 extern fn CInt pushc_ws_register(void* ws, ZString chid, char* endpoint_out, usz endpoint_cap);
+extern fn CInt pushc_ws_register_ex(void* ws, ZString chid, char* endpoint_out, usz endpoint_cap, CLong timeout_ms);
 extern fn CInt pushc_ws_unregister(void* ws, ZString chid);
+extern fn CInt pushc_ws_unregister_ex(void* ws, ZString chid, CLong timeout_ms);
 extern fn CInt pushc_ws_recv(void* ws, CMsg* out, CLong timeout_ms);
 extern fn CInt pushc_ws_ack(void* ws, ZString chid, ZString version);
+extern fn CInt pushc_ws_ack_many(void* ws, CAck* acks, usz n);
 extern fn CInt pushc_ws_ping(void* ws);
 extern fn void pushc_ws_close(void* ws);
 extern fn void pushc_msg_free(CMsg* msg);
@@ -175,6 +197,7 @@ fn void? check(CInt rc)
 		case 8: return TIMEOUT~;
 		case 9: return CLOSED~;
 		case 10: return IO~;
+		case 11: return LIMIT~;
 		default: return UNKNOWN~;
 	}
 }
@@ -201,6 +224,11 @@ fn char[] copy_c_buf(char* ptr, usz len)
 fn String version()
 {
 	return copy_zstring(pushc_version());
+}
+
+fn String errstr(CInt code)
+{
+	return copy_zstring(pushc_errstr(code));
 }
 
 fn CurlInfo? curl_check()
@@ -331,6 +359,7 @@ fn SendResponse? send(SendRequest req)
 		.vapid = req.vapid,
 		.vapid_sub = req.vapid_sub,
 		.timeout_ms = (CLong)req.timeout_ms,
+		.proxy = req.proxy,
 	};
 	CSendResp cresp;
 	CInt rc = pushc_webpush_send(&creq, &cresp);
@@ -344,12 +373,13 @@ fn SendResponse? send(SendRequest req)
 }
 
 // ===== ws =====
-fn Ws? ws_connect(ZString endpoint = (ZString)"wss://push.services.mozilla.com/", long connect_timeout_ms = 15000, ZString user_agent = null)
+fn Ws? ws_connect(ZString endpoint = (ZString)"wss://push.services.mozilla.com/", long connect_timeout_ms = 15000, ZString user_agent = null, ZString proxy = null)
 {
 	CWsCfg cfg = {
 		.endpoint = endpoint,
 		.connect_timeout_ms = (CLong)connect_timeout_ms,
 		.user_agent = user_agent,
+		.proxy = proxy,
 	};
 	void* handle = null;
 	check(pushc_ws_connect(&cfg, &handle))!;
@@ -358,25 +388,53 @@ fn Ws? ws_connect(ZString endpoint = (ZString)"wss://push.services.mozilla.com/"
 
 fn String? Ws.hello(&self, String uaid = "")
 {
+	return self.hello_ex(uaid, {}, 15000);
+}
+
+fn String? Ws.hello_ex(&self, String uaid = "", ZString[] channel_ids = {}, long timeout_ms = 15000)
+{
 	if (self.handle == null) return STATE~;
 	char[128] buf;
 	ZString uaid_z = uaid.len > 0 ? (ZString)uaid : (ZString)"";
-	check(pushc_ws_hello(self.handle, uaid_z, &buf[0], buf.len))!;
+	ZString* ids_ptr = channel_ids.len > 0 ? channel_ids.ptr : null;
+	check(pushc_ws_hello_ex(self.handle, uaid_z, ids_ptr, channel_ids.len, &buf[0], buf.len, (CLong)timeout_ms))!;
 	return copy_zstring((ZString)&buf[0]);
+}
+
+fn bool Ws.uaid_changed(&self)
+{
+	if (self.handle == null) return false;
+	return pushc_ws_uaid_changed(self.handle) != 0;
+}
+
+fn String Ws.uaid(&self)
+{
+	if (self.handle == null) return (String){};
+	return copy_zstring(pushc_ws_uaid(self.handle));
 }
 
 fn String? Ws.register(&self, String chid)
 {
+	return self.register_ex(chid, 15000);
+}
+
+fn String? Ws.register_ex(&self, String chid, long timeout_ms = 15000)
+{
 	if (self.handle == null) return STATE~;
 	char[1024] buf;
-	check(pushc_ws_register(self.handle, (ZString)chid, &buf[0], buf.len))!;
+	check(pushc_ws_register_ex(self.handle, (ZString)chid, &buf[0], buf.len, (CLong)timeout_ms))!;
 	return copy_zstring((ZString)&buf[0]);
 }
 
 fn void? Ws.unregister(&self, String chid)
 {
+	return self.unregister_ex(chid, 15000);
+}
+
+fn void? Ws.unregister_ex(&self, String chid, long timeout_ms = 15000)
+{
 	if (self.handle == null) return STATE~;
-	check(pushc_ws_unregister(self.handle, (ZString)chid))!;
+	check(pushc_ws_unregister_ex(self.handle, (ZString)chid, (CLong)timeout_ms))!;
 }
 
 fn void Message.free(&self)
@@ -414,6 +472,16 @@ fn void? Ws.ack(&self, String chid, String version)
 {
 	if (self.handle == null) return STATE~;
 	check(pushc_ws_ack(self.handle, (ZString)chid, (ZString)version))!;
+}
+
+fn void? Ws.ack_many(&self, Ack[] acks)
+{
+	if (self.handle == null) return STATE~;
+	if (acks.len == 0) return INVALID~;
+	CAck[] cacks = mem::new_array(CAck, (sz)acks.len);
+	defer mem::free(cacks.ptr);
+	foreach (i, a : acks) cacks[i] = { .chid = (ZString)a.chid, .version = (ZString)a.version };
+	check(pushc_ws_ack_many(self.handle, cacks.ptr, cacks.len))!;
 }
 
 fn void? Ws.ping(&self)

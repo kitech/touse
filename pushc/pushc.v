@@ -54,6 +54,7 @@ pub struct C.pushc_send_req {
 	vapid         &C.pushc_vapid_keys
 	vapid_sub     &char
 	timeout_ms    i64
+	proxy         &char
 }
 
 @[typedef]
@@ -68,16 +69,23 @@ pub struct C.pushc_ws_cfg {
 	endpoint           &char
 	connect_timeout_ms i64
 	user_agent         &char
+	proxy              &char
 }
 
 @[typedef]
 pub struct C.pushc_msg {
-	typ      int
+	type     int
 	chid     &char
 	version  &char
 	data     &u8
 	data_len usize
 	raw_json &char
+}
+
+@[typedef]
+pub struct C.pushc_ack {
+	chid    &char
+	version &char
 }
 
 fn C.pushc_errstr(err int) &char
@@ -102,10 +110,16 @@ fn C.pushc_send_resp_free(resp &C.pushc_send_resp)
 
 fn C.pushc_ws_connect(cfg &C.pushc_ws_cfg, out &&C.pushc_ws) int
 fn C.pushc_ws_hello(ws &C.pushc_ws, uaid &char, uaid_out &char, uaid_out_cap usize) int
+fn C.pushc_ws_hello_ex(ws &C.pushc_ws, uaid &char, channel_ids &&char, n_channel_ids usize, uaid_out &char, uaid_out_cap usize, timeout_ms i64) int
+fn C.pushc_ws_uaid_changed(ws &C.pushc_ws) int
+fn C.pushc_ws_uaid(ws &C.pushc_ws) &char
 fn C.pushc_ws_register(ws &C.pushc_ws, chid &char, endpoint_out &char, endpoint_cap usize) int
+fn C.pushc_ws_register_ex(ws &C.pushc_ws, chid &char, endpoint_out &char, endpoint_cap usize, timeout_ms i64) int
 fn C.pushc_ws_unregister(ws &C.pushc_ws, chid &char) int
+fn C.pushc_ws_unregister_ex(ws &C.pushc_ws, chid &char, timeout_ms i64) int
 fn C.pushc_ws_recv(ws &C.pushc_ws, out &C.pushc_msg, timeout_ms i64) int
 fn C.pushc_ws_ack(ws &C.pushc_ws, chid &char, version &char) int
+fn C.pushc_ws_ack_many(ws &C.pushc_ws, acks voidptr, n usize) int
 fn C.pushc_ws_ping(ws &C.pushc_ws) int
 fn C.pushc_ws_close(ws &C.pushc_ws)
 fn C.pushc_msg_free(msg &C.pushc_msg)
@@ -123,6 +137,7 @@ pub enum ErrCode as int {
 	timeout     = 8
 	closed      = 9
 	io          = 10
+	limit       = 11
 }
 
 pub enum MsgType as int {
@@ -131,6 +146,7 @@ pub enum MsgType as int {
 	ping         = 2
 	register     = 3
 	hello        = 4
+	server_error = 5
 }
 
 pub struct CurlInfo {
@@ -168,6 +184,7 @@ pub:
 	vapid         ?VapidKeys
 	vapid_sub     string
 	timeout_ms    i64
+	proxy         string
 }
 
 pub struct SendResponse {
@@ -181,6 +198,7 @@ pub:
 	endpoint           string = 'wss://push.services.mozilla.com/'
 	connect_timeout_ms i64    = 15000
 	user_agent         string
+	proxy              string
 }
 
 pub struct Message {
@@ -190,6 +208,12 @@ pub:
 	version  string
 	data     []u8
 	raw_json string
+}
+
+pub struct Ack {
+pub:
+	chid    string
+	version string
 }
 
 @[heap]
@@ -375,6 +399,7 @@ pub fn send(req SendRequest) !SendResponse {
 		topic:         &char(unsafe { nil })
 		vapid:         &C.pushc_vapid_keys(unsafe { nil })
 		vapid_sub:     &char(unsafe { nil })
+		proxy:         &char(unsafe { nil })
 	}
 	mut cresp := C.pushc_send_resp{
 		body: &char(unsafe { nil })
@@ -388,6 +413,7 @@ pub fn send(req SendRequest) !SendResponse {
 	creq.urgency = if req.urgency.len > 0 { str_to_cptr(req.urgency) } else { &char(unsafe { nil }) }
 	creq.topic = if req.topic.len > 0 { str_to_cptr(req.topic) } else { &char(unsafe { nil }) }
 	creq.timeout_ms = req.timeout_ms
+	creq.proxy = if req.proxy.len > 0 { str_to_cptr(req.proxy) } else { &char(unsafe { nil }) }
 	creq.vapid_sub = if req.vapid_sub.len > 0 { str_to_cptr(req.vapid_sub) } else { &char(unsafe { nil }) }
 
 	mut cvapid := C.pushc_vapid_keys{}
@@ -423,8 +449,10 @@ pub fn ws_connect(cfg WsConfig) !&Ws {
 	mut ccfg := C.pushc_ws_cfg{
 		endpoint:   str_to_cptr(cfg.endpoint)
 		user_agent: if cfg.user_agent.len > 0 { str_to_cptr(cfg.user_agent) } else { &char(unsafe { nil }) }
+		proxy:      &char(unsafe { nil })
 	}
 	ccfg.connect_timeout_ms = cfg.connect_timeout_ms
+	ccfg.proxy = if cfg.proxy.len > 0 { str_to_cptr(cfg.proxy) } else { &char(unsafe { nil }) }
 	mut ptr := &C.pushc_ws(unsafe { nil })
 	check(C.pushc_ws_connect(&ccfg, &ptr))!
 	return &Ws{
@@ -433,28 +461,55 @@ pub fn ws_connect(cfg WsConfig) !&Ws {
 }
 
 pub fn (mut ws Ws) hello(uaid string) !string {
-	if ws.ptr == unsafe { nil } {
-		return error('ws is closed')
-	}
+	return ws.hello_ex(uaid, []string{}, 15000)!
+}
+
+pub fn (mut ws Ws) hello_ex(uaid string, channel_ids []string, timeout_ms i64) !string {
+	if ws.ptr == unsafe { nil } { return error('ws is closed') }
 	mut buf := []u8{len: 128}
-	check(C.pushc_ws_hello(ws.ptr, str_to_cptr(uaid), &char(buf.data), usize(buf.len)))!
+	mut cids := []&char{len: channel_ids.len}
+	for i, cid in channel_ids { cids[i] = str_to_cptr(cid) }
+	cids_ptr := if cids.len > 0 { &&char(cids.data) } else { &&char(unsafe { nil }) }
+	check(C.pushc_ws_hello_ex(ws.ptr, str_to_cptr(uaid), cids_ptr, usize(cids.len), &char(buf.data), usize(buf.len), timeout_ms))!
 	return cstr_to_string(&char(buf.data))
 }
 
+pub fn (ws &Ws) uaid_changed() bool {
+	if ws.ptr == unsafe { nil } {
+		return false
+	}
+	return C.pushc_ws_uaid_changed(ws.ptr) != 0
+}
+
+pub fn (ws &Ws) uaid() string {
+	if ws.ptr == unsafe { nil } {
+		return ''
+	}
+	return cstr_to_string(C.pushc_ws_uaid(ws.ptr))
+}
+
 pub fn (mut ws Ws) register(chid string) !string {
+	return ws.register_ex(chid, 15000)!
+}
+
+pub fn (mut ws Ws) register_ex(chid string, timeout_ms i64) !string {
 	if ws.ptr == unsafe { nil } {
 		return error('ws is closed')
 	}
 	mut buf := []u8{len: 1024}
-	check(C.pushc_ws_register(ws.ptr, str_to_cptr(chid), &char(buf.data), usize(buf.len)))!
+	check(C.pushc_ws_register_ex(ws.ptr, str_to_cptr(chid), &char(buf.data), usize(buf.len), timeout_ms))!
 	return cstr_to_string(&char(buf.data))
 }
 
 pub fn (mut ws Ws) unregister(chid string) ! {
+	ws.unregister_ex(chid, 15000)!
+}
+
+pub fn (mut ws Ws) unregister_ex(chid string, timeout_ms i64) ! {
 	if ws.ptr == unsafe { nil } {
 		return error('ws is closed')
 	}
-	check(C.pushc_ws_unregister(ws.ptr, str_to_cptr(chid)))!
+	check(C.pushc_ws_unregister_ex(ws.ptr, str_to_cptr(chid), timeout_ms))!
 }
 
 pub fn (mut ws Ws) recv(timeout_ms i64) !Message {
@@ -462,6 +517,7 @@ pub fn (mut ws Ws) recv(timeout_ms i64) !Message {
 		return error('ws is closed')
 	}
 	mut cmsg := C.pushc_msg{
+		type:     0
 		chid:     &char(unsafe { nil })
 		version:  &char(unsafe { nil })
 		data:     &u8(unsafe { nil })
@@ -476,7 +532,7 @@ pub fn (mut ws Ws) recv(timeout_ms i64) !Message {
 		}
 	}
 	msg := Message{
-		typ:      unsafe { MsgType(cmsg.typ) }
+		typ:      unsafe { MsgType(cmsg.type) }
 		chid:     cstr_to_string(cmsg.chid)
 		version:  cstr_to_string(cmsg.version)
 		data:     data
@@ -491,6 +547,14 @@ pub fn (mut ws Ws) ack(chid string, version string) ! {
 		return error('ws is closed')
 	}
 	check(C.pushc_ws_ack(ws.ptr, str_to_cptr(chid), str_to_cptr(version)))!
+}
+
+pub fn (mut ws Ws) ack_many(acks []Ack) ! {
+	if ws.ptr == unsafe { nil } { return error('ws is closed') }
+	if acks.len == 0 { return error('acks is empty') }
+	mut cacks := []C.pushc_ack{len: acks.len}
+	for i, a in acks { cacks[i] = C.pushc_ack{ chid: str_to_cptr(a.chid), version: str_to_cptr(a.version) } }
+	check(C.pushc_ws_ack_many(ws.ptr, voidptr(cacks.data), usize(cacks.len)))!
 }
 
 pub fn (mut ws Ws) ping() ! {

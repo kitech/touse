@@ -31,6 +31,7 @@ PUSHC_API const char *pushc_errstr(pushc_err err) {
     case PUSHC_ERR_TIMEOUT: return "timeout";
     case PUSHC_ERR_CLOSED: return "closed";
     case PUSHC_ERR_IO: return "io error";
+    case PUSHC_ERR_LIMIT: return "queue limit";
     default: return "unknown error";
     }
 }

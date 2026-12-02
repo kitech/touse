@@ -7,6 +7,7 @@ CJSON_DIR := $(if $(wildcard third_party/cJSON.c),third_party,$(if $(wildcard sr
 CPPFLAGS ?= -Iinclude -Isrc -Ithird_party -Isrc/cJSON
 LDFLAGS ?=
 LDLIBS ?=
+HDRS := include/pushc.h src/pushc_internal.h $(CJSON_DIR)/cJSON.h
 
 OPENSSL_CFLAGS := $(shell $(PKG_CONFIG) --cflags openssl 2>/dev/null)
 OPENSSL_LIBS   := $(shell $(PKG_CONFIG) --libs openssl 2>/dev/null)
@@ -36,6 +37,7 @@ TESTS := \
 	build/test_ece \
 	build/test_vapid \
 	build/test_proto \
+	build/test_transport \
 	build/test_main
 
 EXAMPLES := \
@@ -52,7 +54,7 @@ all: dirs $(TESTS) $(EXAMPLES)
 dirs:
 	@mkdir -p build src third_party tests examples
 
-%.o: %.c
+%.o: %.c $(HDRS)
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
 build/test_%: tests/test_%.c $(OBJ)

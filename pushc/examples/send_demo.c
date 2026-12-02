@@ -34,6 +34,7 @@ int main(int argc, char **argv) {
     req.vapid = &vapid;
     req.vapid_sub = "mailto:pushc-demo@example.com";
     req.timeout_ms = 15000;
+    req.proxy = getenv("PUSHC_PROXY"); /* 非空时覆盖代理环境变量 */
 
     err = pushc_webpush_send(&req, &resp);
     printf("status=%ld err=%s\n", resp.http_status, pushc_errstr(err));

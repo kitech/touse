@@ -51,3 +51,38 @@ fn test_version_errstr() {
 	assert version().len > 0
 	assert errstr(.ok) == 'ok'
 }
+
+fn test_new_enums() {
+	assert int(MsgType.server_error) == 5
+	assert int(ErrCode.limit) == 11
+	assert errstr(.limit) == 'queue limit'
+}
+
+fn test_ws_guards() {
+	mut ws := Ws{}
+	mut failed := false
+
+	ws.hello('') or { failed = true }
+	assert failed
+	failed = false
+	ws.register('c1') or { failed = true }
+	assert failed
+	failed = false
+	ws.register_ex('c1', 1000) or { failed = true }
+	assert failed
+	failed = false
+	ws.unregister('c1') or { failed = true }
+	assert failed
+	failed = false
+	ws.unregister_ex('c1', 1000) or { failed = true }
+	assert failed
+	failed = false
+	ws.recv(1) or { failed = true }
+	assert failed
+	failed = false
+	ws.ack_many([]Ack{}) or { failed = true }
+	assert failed
+
+	assert !ws.uaid_changed()
+	assert ws.uaid() == ''
+}

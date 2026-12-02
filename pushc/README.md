@@ -1,9 +1,9 @@
 # pushc
 
-Mozilla Web Push / Autopush 的 C SDK（源码形式交付）。
+Mozilla Web Push / Autopush 的 C SDK（源码形式交付），当前版本 `0.2.0`。
 
 - 发送：RFC 8291 `aes128gcm` + RFC 8292 VAPID，使用 libcurl HTTPS POST。
-- 接收：Mozilla Autopush WebSocket UA 协议（`hello/register/unregister/notification/ack/ping`）。
+- 接收：Mozilla Autopush WebSocket UA 协议（`hello/register/unregister/notification/ack/ping/error`）。
 - 依赖：OpenSSL + libcurl（运行期检测，最低 `7.86.0`，WS 接收需 `ws/wss` 支持）。
 - JSON：内置 vendored `cJSON`（MIT，`third_party/cJSON.c,h`）。
 - 交付形式：SDK 源码，不产动态库/静态库；直接把 `include/`、`src/`、`third_party/` 加入你的项目源码树编译。
@@ -74,6 +74,43 @@ if (pushc_curl_check(&ci) != PUSHC_OK || !ci.meets_minimum) {
 
 WS 接收在编译期若 libcurl 头文件 `< 7.86.0`，相关 WS 函数返回 `PUSHC_ERR_UNSUPPORTED`；运行期也会检查 `ws/wss` 协议支持。
 
+## 错误码
+
+| 值 | 名称 | 含义 |
+| --- | --- | --- |
+| 0 | `PUSHC_OK` | 成功 |
+| 1 | `PUSHC_ERR_INVALID` | 参数无效 |
+| 2 | `PUSHC_ERR_NOMEM` | 内存不足 |
+| 3 | `PUSHC_ERR_CRYPTO` | 加密/解密/VAPID 失败 |
+| 4 | `PUSHC_ERR_CURL` | libcurl 调用失败 |
+| 5 | `PUSHC_ERR_PROTO` | 协议/响应校验失败，或服务端返回 `messageType=error` |
+| 6 | `PUSHC_ERR_STATE` | 状态不允许当前操作 |
+| 7 | `PUSHC_ERR_UNSUPPORTED` | libcurl 版本或协议能力不足 |
+| 8 | `PUSHC_ERR_TIMEOUT` | 等待可写/响应超时 |
+| 9 | `PUSHC_ERR_CLOSED` | WebSocket 已关闭 |
+| 10 | `PUSHC_ERR_IO` | 底层 I/O 失败 |
+| 11 | `PUSHC_ERR_LIMIT` | 入站队列超过 `PUSHC_WS_QUEUE_MAX`（256） |
+
+用 `pushc_errstr(err)` 获取稳定文本；V/C3 封装分别提供 `errstr()`。
+
+## 代理
+
+`pushc_send_req.proxy` 与 `pushc_ws_cfg.proxy` 为显式代理：
+
+- 非空：直接作为 `CURLOPT_PROXY`，优先于环境变量。
+- `NULL`/空串：按 URL scheme 读取环境变量，小写和大写变量都识别。
+
+环境变量选择顺序：
+
+```text
+wss://  wss_proxy  > https_proxy  > ALL_PROXY
+ws://   ws_proxy   > http_proxy   > ALL_PROXY
+https:// https_proxy > ALL_PROXY
+http://  http_proxy  > ALL_PROXY
+```
+
+`NO_PROXY`/`no_proxy` 由 libcurl 处理；显式代理同样受 `NO_PROXY` 排除规则影响。WSS 经 HTTP 代理时，libcurl 使用 `CONNECT` 建立隧道。
+
 ## 发送示例
 
 ```c
@@ -106,19 +143,29 @@ pushc_send_resp_free(&resp);
 pushc_ws *ws = NULL;
 pushc_ws_cfg cfg = {0};
 char uaid[128] = {0};
-char endpoint[1024] = {0};
+char endpoint1[1024] = {0};
+char endpoint2[1024] = {0};
 pushc_msg msg = {0};
 
 cfg.endpoint = "wss://push.services.mozilla.com/";
 pushc_ws_connect(&cfg, &ws);
-pushc_ws_hello(ws, "", uaid, sizeof(uaid));
-pushc_ws_register(ws, "<channel-id-uuid>", endpoint, sizeof(endpoint));
+pushc_ws_hello_ex(ws, "", NULL, 0, uaid, sizeof(uaid), 15000);
+if (pushc_ws_uaid_changed(ws)) {
+    /* 服务端更换 UAID：丢弃旧 UAID 下的 channelIDs/version，重新 hello/register。 */
+}
+pushc_ws_register_ex(ws, "<chid-1>", endpoint1, sizeof(endpoint1), 15000);
+pushc_ws_register_ex(ws, "<chid-2>", endpoint2, sizeof(endpoint2), 15000); /* 同一 ws 可多频道 */
 
-if (pushc_ws_recv(ws, &msg, 30000) == PUSHC_OK && msg.type == PUSHC_MSG_NOTIFICATION) {
-    uint8_t *plain = NULL; size_t plain_len = 0;
-    pushc_webpush_decrypt(&sub, msg.data, msg.data_len, &plain, &plain_len);
-    pushc_ws_ack(ws, msg.chid, msg.version);
-    pushc_free(plain);
+if (pushc_ws_recv(ws, &msg, 30000) == PUSHC_OK) {
+    if (msg.type == PUSHC_MSG_NOTIFICATION) {
+        uint8_t *plain = NULL; size_t plain_len = 0;
+        pushc_webpush_decrypt(&sub, msg.data, msg.data_len, &plain, &plain_len);
+        pushc_ack ack = { msg.chid, msg.version };
+        pushc_ws_ack_many(ws, &ack, 1); /* 或一次批量 ack 多条 */
+        pushc_free(plain);
+    } else if (msg.type == PUSHC_MSG_ERROR) {
+        /* 服务端 error；msg.raw_json 保留原始内容。 */
+    }
 }
 pushc_msg_free(&msg);
 pushc_ws_close(ws);
@@ -131,7 +178,21 @@ pushc_ws_close(ws);
 - `pushc_webpush_encrypt` / `pushc_webpush_decrypt`：RFC 8291 `aes128gcm` 加解密。
 - `pushc_vapid_build_auth`：构造 VAPID `Authorization`/`Crypto-Key` 头。
 - `pushc_webpush_send`：发送 Web Push 请求。
-- `pushc_ws_*`：Autopush WebSocket 连接、hello/register/unregister/recv/ack/ping/close。
+- `pushc_ws_connect` / `pushc_ws_close`：建立/关闭 WebSocket。
+- `pushc_ws_hello_ex`：hello，返回 UAID；`pushc_ws_uaid_changed` 表示 UAID 已变化。
+- `pushc_ws_register_ex` / `pushc_ws_unregister_ex`：带超时的 register/unregister，并校验响应。
+- `pushc_ws_recv`：接收 `notification/ping/register/hello/error`；队列满返回 `PUSHC_ERR_LIMIT`。
+- `pushc_ws_ack_many`：批量 ack。
+
+### WebSocket 协议契约
+
+- hello 响应必须是 `messageType=hello`，`uaid` 非空；若带 `status`，必须为 `200`，否则 `PUSHC_ERR_PROTO`。
+- register 响应必须是 `messageType=register`，`status=200` 且 `pushEndpoint` 非空，否则 `PUSHC_ERR_PROTO`。
+- unregister 响应必须是 `messageType=unregister` 且 `status=200`，否则 `PUSHC_ERR_PROTO`。
+- 等待 hello/register/unregister 期间，若收到 `messageType=error`，立即返回 `PUSHC_ERR_PROTO`；该 error 消息保留在队列中，随后可由 `pushc_ws_recv` 以 `PUSHC_MSG_ERROR` 取出。
+- 等待期间收到的 notification/ping 等消息按到达顺序入队；入站队列上限 `PUSHC_WS_QUEUE_MAX`（256），超限返回 `PUSHC_ERR_LIMIT`。
+- 发送遇到 `CURLE_AGAIN` 时等待 socket 可写，最长 5 秒；超时返回 `PUSHC_ERR_TIMEOUT`。
+- UAID 变化时应用必须丢弃旧 UAID 下的 channelIDs/version，重新 hello/register。
 
 ## V 封装
 
@@ -172,8 +233,12 @@ make c3-test
 ## 注意事项
 
 - 本 SDK 只实现 Mozilla Autopush UA 的 WebSocket 接收路径；无官方 UA HTTP long-poll 接收依据。
+- 同一 `pushc_ws` 可注册多个 channel；`recv` 通过 `msg.chid` 分发。`hello/register/unregister` 内部做响应匹配，穿插的 notification/ping 会入队，避免多频道时误判。
+- 当前 WS API 按单连接单线程使用设计；并发收发需外部同步。
 - `curl` WebSocket 支持在旧版本中不完整，运行期低于 7.86.0 或缺少 `ws/wss` 时 WS API 返回 `PUSHC_ERR_UNSUPPORTED`。
-- 发送/接收的密钥、UAID、channelID 应由应用持久化。
+- 入站队列上限为 256；应用应持续 `recv` 消费，避免长期积压导致 `PUSHC_ERR_LIMIT`。
+- 发送/接收的密钥、UAID、channelID 应由应用持久化；UAID 变化后需要重新注册频道。
+- 代理默认走环境变量；需要强制指定时设置 `pushc_send_req.proxy` / `pushc_ws_cfg.proxy`。
 - 示例中的网络 demo 需要真实 Mozilla Push 服务与有效订阅。
 
 ## 参考资料

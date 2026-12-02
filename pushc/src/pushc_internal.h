@@ -9,11 +9,34 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define PUSHC_WS_SEND_TIMEOUT_MS 5000
+
+typedef struct pushc__qitem {
+    char *json;
+    struct pushc__qitem *next;
+} pushc__qitem;
+
 struct pushc_ws {
     CURL *easy;
     char *uaid;
     int connected;
+    int uaid_changed;
+    size_t qlen;
+    pushc__qitem *qhead;
+    pushc__qitem *qtail;
 };
+
+void pushc__ws_queue_clear(pushc_ws *ws);
+pushc_err pushc__ws_enqueue(pushc_ws *ws, const char *json);
+int pushc__ws_update_uaid(pushc_ws *ws, const char *uaid);
+/* 按 URL scheme 选择代理环境变量：wss_proxy>https_proxy、ws_proxy>http_proxy，最后 ALL_PROXY。 */
+const char *pushc__proxy_env_for_url(const char *url);
+
+#if defined(LIBCURL_VERSION_NUM) && LIBCURL_VERSION_NUM >= 0x075600
+typedef int (*pushc__match_fn)(const char *json, void *ctx);
+pushc_err pushc__ws_recv_expected(pushc_ws *ws, pushc__match_fn match, void *ctx,
+                                  char **json_out, long timeout_ms);
+#endif
 
 char *pushc__strdup(const char *s);
 
@@ -47,9 +70,17 @@ pushc_err pushc__ece_aes128gcm_decrypt(const uint8_t recipient_priv[32],
                                        uint8_t **out, size_t *out_len);
 
 pushc_err pushc__proto_build_hello(const char *uaid, char **json_out);
+pushc_err pushc__proto_build_hello_ex(const char *uaid,
+                                      const char *const *channel_ids, size_t n_channel_ids,
+                                      char **json_out);
 pushc_err pushc__proto_build_register(const char *chid, char **json_out);
 pushc_err pushc__proto_build_unregister(const char *chid, char **json_out);
 pushc_err pushc__proto_build_ack(const char *chid, const char *version, char **json_out);
+pushc_err pushc__proto_build_ack_many(const pushc_ack *acks, size_t n, char **json_out);
 pushc_err pushc__proto_parse(const char *json, pushc_msg *out);
+int pushc__proto_is_error(const char *json);
+pushc_err pushc__proto_parse_hello(const char *json, char **uaid_out, int *status_out);
+pushc_err pushc__proto_parse_register(const char *json, char **endpoint_out, int *status_out);
+pushc_err pushc__proto_parse_unregister(const char *json, int *status_out);
 
 #endif /* PUSHC_INTERNAL_H */

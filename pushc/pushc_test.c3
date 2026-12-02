@@ -73,6 +73,48 @@ fn void test_keygen_and_vapid() @test
 	assert(ck.starts_with("p256ecdsa="));
 }
 
+fn void test_err_limit() @test
+{
+	String s = errstr(11);
+	defer mem::free(s.ptr);
+	assert(s == "queue limit");
+	assert((int)MsgType.ERROR == 5);
+}
+
+fn void test_ws_guards() @test
+{
+	Ws ws;
+	ws.handle = null;
+	bool failed;
+
+	failed = false;
+	if (catch err = ws.hello("")) failed = true;
+	assert(failed);
+
+	failed = false;
+	if (catch err = ws.register("c1")) failed = true;
+	assert(failed);
+
+	failed = false;
+	if (catch err = ws.register_ex("c1", 1000)) failed = true;
+	assert(failed);
+
+	failed = false;
+	if (catch err = ws.unregister("c1")) failed = true;
+	assert(failed);
+
+	failed = false;
+	if (catch err = ws.unregister_ex("c1", 1000)) failed = true;
+	assert(failed);
+
+	failed = false;
+	if (catch err = ws.recv(1)) failed = true;
+	assert(failed);
+
+	assert(!ws.uaid_changed());
+	assert(ws.uaid().len == 0);
+}
+
 fn void test_encrypt_decrypt_roundtrip() @test
 {
 	SubKeys? sub = generate_sub_keys();
