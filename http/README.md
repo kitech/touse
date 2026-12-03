@@ -104,7 +104,8 @@ pub fn (mut r Response) redirect(location string)
 pub fn (mut r Response) redirect_with_status(location string, status int)
 ```
 
-服务器统一写入 `Date`、`Server`、`Content-Length`、`Connection: close`。
+服务器统一写入 `Date`（UTC）、`Server`、`Content-Length`、`Connection: close`。
+body 非空且 handler 未设置 `Content-Type` 时，会按内容补默认类型（JSON / HTML / text）。
 `HEAD`、`204`、`304`、`1xx` 不发送 body。
 handler 返回错误时：`json2.JsonDecodeError` → `400`，其他错误 → `500`。
 header 名/值里的 CR/LF 会被替换为空格，避免响应拆分。
@@ -155,7 +156,9 @@ $remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$
 - `$remote_addr` 实际是 `host:port`（`net.Addr.str()`）。
 - `$body_bytes_sent`：`HEAD`、`1xx`、`204`、`304` 记为 `0`。
 - 日志里的 CR/LF/TAB/双引号会被替换，避免日志注入。
+- 默认多线程写日志有互斥锁，避免行交错。
 - 关闭：`http.Config{ access_log: false }`。
+- 追加 `$request_time`（秒，3 位小数）：`http.Config{ access_log_request_time: true }`。
 - 自定义输出（写文件、转发等）：
 
 ```v
@@ -166,7 +169,7 @@ mut server := http.new_server(http.Config{
 })
 ```
 
-`AccessEntry` 暴露 `remote/method/target/version/status/body_bytes/referer/user_agent/time`。
+`AccessEntry` 暴露 `remote/method/target/version/status/body_bytes/referer/user_agent/time/duration`。
 
 ## 请求限制
 
@@ -180,6 +183,7 @@ mut server := http.new_server(http.Config{
 - `Content-Length` 重复、非数字、负数 → `400`。
 - `Expect: 100-continue` 会先发送 `100 Continue` 再读 body；其他 `Expect` → `417`。
 - 请求 target 必须是以 `/` 开头的 path（或 `*`）。
+- HTTP/1.1 缺少 `Host` 头返回 `400`。
 - 响应始终 `Connection: close`，一个连接只处理一个请求。
 
 ## 构建与测试

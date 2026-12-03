@@ -2,7 +2,9 @@ module http
 
 import net
 import strconv
+import sync
 import time
+import vcp.tcchf
 
 // Handler handles one request. The default on_accept hook runs every
 // connection in its own thread.
@@ -25,6 +27,7 @@ pub:
 	referer    string
 	user_agent string
 	time       time.Time
+	duration   time.Duration
 }
 
 // AccessHook receives every access log entry. The default prints one combined
@@ -34,16 +37,17 @@ pub type AccessHook = fn (entry AccessEntry)
 // Config controls the listener and request limits.
 pub struct Config {
 pub mut:
-	host              string = '127.0.0.1'
-	port              int    = 8080
-	backlog           int    = 128
-	max_header_size   int    = 16 * 1024
-	max_body_size     int    = 8 * 1024 * 1024
-	accept_timeout_ms int    = 0
-	server_name       string = 'touse-http'
-	on_accept         ?AcceptHook
-	access_log        bool = true
-	on_access_log     ?AccessHook
+	host                    string = '127.0.0.1'
+	port                    int    = 8080
+	backlog                 int    = 128
+	max_header_size         int    = 16 * 1024
+	max_body_size           int    = 8 * 1024 * 1024
+	accept_timeout_ms       int    = 0
+	server_name             string = 'touse-http'
+	on_accept               ?AcceptHook
+	access_log              bool = true
+	access_log_request_time bool = false
+	on_access_log           ?AccessHook
 }
 
 // Server is a tinyhttpd-style blocking HTTP server.
@@ -55,15 +59,17 @@ pub mut:
 mut:
 	listener       int = -1
 	stop_requested bool
+	access_mutex   &sync.Mutex
 }
 
 // new_server creates a server with routes initialized.
 pub fn new_server(config Config) &Server {
 	return &Server{
-		config:   config
-		routes:   map[string]Handler{}
-		allow:    map[string][]string{}
-		listener: -1
+		config:       config
+		routes:       map[string]Handler{}
+		allow:        map[string][]string{}
+		listener:     -1
+		access_mutex: sync.new_mutex()
 	}
 }
 
@@ -234,6 +240,7 @@ pub fn inline_accept(c Conn) {
 
 fn (c Conn) serve_request() {
 	server := c.server
+	sw := time.new_stopwatch()
 	mut tmp := []u8{len: 4096}
 	mut buf := []u8{cap: 4096}
 	mut prev_len := usize(0)
@@ -244,17 +251,17 @@ fn (c Conn) serve_request() {
 		parsed = parse_request(buf, prev_len)
 		if parsed.status > 0 {
 			if parsed.status > server.config.max_header_size {
-				server.write_error(c.fd, c.peer, '-', '-', '-', 431)
+				server.write_error(c.fd, c.peer, '-', '-', '-', 431, sw.elapsed())
 				return
 			}
 			break
 		}
 		if parsed.status == -1 {
-			server.write_error(c.fd, c.peer, '-', '-', '-', 400)
+			server.write_error(c.fd, c.peer, '-', '-', '-', 400, sw.elapsed())
 			return
 		}
 		if buf.len > server.config.max_header_size {
-			server.write_error(c.fd, c.peer, '-', '-', '-', 431)
+			server.write_error(c.fd, c.peer, '-', '-', '-', 431, sw.elapsed())
 			return
 		}
 		prev_len = usize(buf.len)
@@ -291,26 +298,30 @@ fn (c Conn) serve_request() {
 		}
 	}
 	version := '1.${p.version}'
+	if version == '1.1' && header_map['host'] == '' {
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 400, sw.elapsed())
+		return
+	}
 	if transfer_encoding != '' {
-		server.write_error(c.fd, c.peer, p.method, p.path, version, 501)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 501, sw.elapsed())
 		return
 	}
 	mut content_length := i64(0)
 	if content_lengths.len > 1 {
-		server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 400, sw.elapsed())
 		return
 	}
 	if content_lengths.len == 1 {
 		content_length = strconv.atoi64(content_lengths[0]) or {
-			server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 400, sw.elapsed())
 			return
 		}
 		if content_length < 0 {
-			server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 400, sw.elapsed())
 			return
 		}
 		if content_length > i64(server.config.max_body_size) {
-			server.write_error(c.fd, c.peer, p.method, p.path, version, 413)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 413, sw.elapsed())
 			return
 		}
 	}
@@ -323,7 +334,7 @@ fn (c Conn) serve_request() {
 				}
 			}
 		} else {
-			server.write_error(c.fd, c.peer, p.method, p.path, version, 417)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 417, sw.elapsed())
 			return
 		}
 	}
@@ -336,7 +347,7 @@ fn (c Conn) serve_request() {
 		query = target[qi + 1..]
 	}
 	if path != '*' && !path.starts_with('/') {
-		server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 400, sw.elapsed())
 		return
 	}
 	mut body := []u8{cap: int(content_length)}
@@ -379,6 +390,7 @@ fn (c Conn) serve_request() {
 		referer:    req.headers['referer']
 		user_agent: req.headers['user-agent']
 		time:       time.now()
+		duration:   sw.elapsed()
 	})
 }
 
@@ -425,7 +437,7 @@ fn (s &Server) lookup(method string, path string) ?Handler {
 	return none
 }
 
-fn (s &Server) write_error(fd int, peer string, method string, target string, version string, status int) {
+fn (s &Server) write_error(fd int, peer string, method string, target string, version string, status int, elapsed time.Duration) {
 	mut res := new_response()
 	res.set_status(status)
 	res.text('${status} ${status_text(status)}\n')
@@ -440,6 +452,7 @@ fn (s &Server) write_error(fd int, peer string, method string, target string, ve
 		status:     status
 		body_bytes: response_body_bytes(method, status, res.body.len)
 		time:       time.now()
+		duration:   elapsed
 	})
 }
 
@@ -448,6 +461,7 @@ fn write_response(fd int, method string, res Response, server_name string) ! {
 	out << 'HTTP/1.1 ${res.status} ${status_text(res.status)}\r\n'.bytes()
 	mut has_date := false
 	mut has_server := false
+	mut has_content_type := false
 	for k, v in res.headers {
 		lk := k.to_lower()
 		if lk == 'content-length' || lk == 'connection' {
@@ -459,10 +473,17 @@ fn write_response(fd int, method string, res Response, server_name string) ! {
 		if lk == 'server' {
 			has_server = true
 		}
+		if lk == 'content-type' {
+			has_content_type = true
+		}
 		out << '${sanitize_header(k)}: ${sanitize_header(v)}\r\n'.bytes()
 	}
+	if !has_content_type && res.body.len > 0 && res.status != 204 && res.status != 304
+		&& !(res.status >= 100 && res.status < 200) {
+		out << 'Content-Type: ${sniff_content_type(res.body)}\r\n'.bytes()
+	}
 	if !has_date {
-		out << 'Date: ${time.now().http_header_string()}\r\n'.bytes()
+		out << 'Date: ${time.utc().http_header_string()}\r\n'.bytes()
 	}
 	if !has_server {
 		out << 'Server: ${sanitize_header(server_name)}\r\n'.bytes()
@@ -490,7 +511,20 @@ fn (s &Server) log_access(entry AccessEntry) {
 		hook(entry)
 		return
 	}
-	println(entry.line())
+	line := s.format_access_line(entry)
+	s.access_mutex.lock()
+	println(line)
+	flush_stdout()
+	s.access_mutex.unlock()
+}
+
+fn (s &Server) format_access_line(entry AccessEntry) string {
+	mut line := entry.line()
+	if s.config.access_log_request_time {
+		ms := entry.duration.milliseconds()
+		line += ' ${ms / 1000}.${(ms % 1000):03d}'
+	}
+	return line
 }
 
 fn (e AccessEntry) line() string {
@@ -517,6 +551,22 @@ fn response_body_bytes(method string, status int, body_len int) int {
 	return body_len
 }
 
+fn sniff_content_type(body []u8) string {
+	mut i := 0
+	for i < body.len && body[i] in [` `, `\t`, `\r`, `\n`] {
+		i++
+	}
+	if i < body.len {
+		if body[i] == `{` || body[i] == `[` {
+			return 'application/json'
+		}
+		if body[i] == `<` {
+			return 'text/html; charset=utf-8'
+		}
+	}
+	return 'text/plain; charset=utf-8'
+}
+
 fn allow_header(methods []string) string {
 	mut out := methods.clone()
 	if 'GET' in out && 'HEAD' !in out {
@@ -539,29 +589,66 @@ fn status_text(code int) string {
 	return match code {
 		100 { 'Continue' }
 		101 { 'Switching Protocols' }
+		102 { 'Processing' }
+		103 { 'Early Hints' }
 		200 { 'OK' }
 		201 { 'Created' }
 		202 { 'Accepted' }
+		203 { 'Non-Authoritative Information' }
 		204 { 'No Content' }
+		205 { 'Reset Content' }
+		206 { 'Partial Content' }
+		207 { 'Multi-Status' }
+		208 { 'Already Reported' }
+		226 { 'IM Used' }
+		300 { 'Multiple Choices' }
 		301 { 'Moved Permanently' }
 		302 { 'Found' }
+		303 { 'See Other' }
 		304 { 'Not Modified' }
+		305 { 'Use Proxy' }
 		307 { 'Temporary Redirect' }
 		308 { 'Permanent Redirect' }
 		400 { 'Bad Request' }
 		401 { 'Unauthorized' }
+		402 { 'Payment Required' }
 		403 { 'Forbidden' }
 		404 { 'Not Found' }
 		405 { 'Method Not Allowed' }
+		406 { 'Not Acceptable' }
+		407 { 'Proxy Authentication Required' }
 		408 { 'Request Timeout' }
+		409 { 'Conflict' }
+		410 { 'Gone' }
 		411 { 'Length Required' }
+		412 { 'Precondition Failed' }
 		413 { 'Payload Too Large' }
 		414 { 'URI Too Long' }
+		415 { 'Unsupported Media Type' }
+		416 { 'Range Not Satisfiable' }
 		417 { 'Expectation Failed' }
+		418 { "I'm a teapot" }
+		421 { 'Misdirected Request' }
+		422 { 'Unprocessable Entity' }
+		423 { 'Locked' }
+		424 { 'Failed Dependency' }
+		425 { 'Too Early' }
+		426 { 'Upgrade Required' }
+		428 { 'Precondition Required' }
+		429 { 'Too Many Requests' }
 		431 { 'Request Header Fields Too Large' }
+		451 { 'Unavailable For Legal Reasons' }
 		500 { 'Internal Server Error' }
 		501 { 'Not Implemented' }
+		502 { 'Bad Gateway' }
 		503 { 'Service Unavailable' }
+		504 { 'Gateway Timeout' }
+		505 { 'HTTP Version Not Supported' }
+		506 { 'Variant Also Negotiates' }
+		507 { 'Insufficient Storage' }
+		508 { 'Loop Detected' }
+		510 { 'Not Extended' }
+		511 { 'Network Authentication Required' }
 		else { 'Unknown' }
 	}
 }

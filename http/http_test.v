@@ -27,6 +27,10 @@ fn slow_handler(mut req Request, mut res Response) ! {
 	res.text('slow')
 }
 
+fn raw_handler(mut req Request, mut res Response) ! {
+	res.write('raw'.bytes())
+}
+
 fn base_config() Config {
 	return Config{
 		host:              '127.0.0.1'
@@ -265,4 +269,98 @@ fn test_inline_accept_hook() {
 	resp := fetch(port, 'GET /hello HTTP/1.1\r\nHost: x\r\n\r\n')
 	assert status_code(resp) == 200
 	assert resp.ends_with('hello')
+}
+
+fn test_missing_host_is_400() {
+	mut server := new_server(base_config())
+	server.get('/hello', hello_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /hello HTTP/1.1\r\n\r\n')
+	assert status_code(resp) == 400
+	empty_host := fetch(port, 'GET /hello HTTP/1.1\r\nHost:\r\n\r\n')
+	assert status_code(empty_host) == 400
+}
+
+fn test_status_text_covers_common_codes() {
+	assert status_text(418) == "I'm a teapot"
+	assert status_text(429) == 'Too Many Requests'
+	assert status_text(502) == 'Bad Gateway'
+	assert status_text(504) == 'Gateway Timeout'
+}
+
+fn test_write_sets_default_content_type() {
+	mut server := new_server(base_config())
+	server.get('/raw', raw_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /raw HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(resp) == 200
+	assert resp.to_lower().contains('content-type: text/plain; charset=utf-8')
+	assert resp.ends_with('raw')
+}
+
+fn test_date_header_uses_utc() {
+	mut server := new_server(base_config())
+	server.get('/hello', hello_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /hello HTTP/1.1\r\nHost: x\r\n\r\n')
+	mut date_line := ''
+	for line in resp.split('\r\n') {
+		if line.to_lower().starts_with('date:') {
+			date_line = line
+			break
+		}
+	}
+	assert date_line != ''
+	parts := date_line.all_after(': ').split(' ')
+	assert parts.len == 6
+	assert parts[5] == 'GMT'
+	h := parts[4].all_before(':').int()
+	utc_hour := time.utc().hour
+	assert h == utc_hour || h == (utc_hour + 1) % 24 || h == (utc_hour + 23) % 24
+}
+
+fn test_access_log_request_time_suffix() {
+	s := new_server(Config{
+		access_log_request_time: true
+	})
+	e := AccessEntry{
+		remote:     '127.0.0.1:1'
+		method:     'GET'
+		target:     '/'
+		version:    '1.1'
+		status:     200
+		body_bytes: 0
+		time:       time.now()
+		duration:   1500 * time.millisecond
+	}
+	line := s.format_access_line(e)
+	assert line.ends_with(' 1.500')
+}
+
+fn test_sniff_content_type() {
+	assert sniff_content_type('{"a":1}'.bytes()) == 'application/json'
+	assert sniff_content_type('  [1,2]'.bytes()) == 'application/json'
+	assert sniff_content_type('<h1>x</h1>'.bytes()) == 'text/html; charset=utf-8'
+	assert sniff_content_type('hello'.bytes()) == 'text/plain; charset=utf-8'
 }
