@@ -60,6 +60,9 @@
 | `threads` | `gc_parallel, count, threads[]`；每项 `tid, name, state, is_current`，当前线程项额外含 `goid, gc_registered`；并尽量提供 `cpu_ms, stksz, used_stksz, wchan, syscall, func, pc`（`0`/空表示不可用）（Linux `/proc/self/task`，macOS `task_threads`，Windows Toolhelp；其他平台返回 1006） |
 | `mem` | `rss_bytes, vm_size_bytes`（Linux `/proc/self/status`；其他平台返回 1006） |
 | `fibers` | `count, fibers[]`；每项 `id, mcid, state, pkreason, stksz, used_stksz`（`state`: `nostack`/`runnable`/`executing`/`waiting`/`finished`；`emucobypth` 构建返回 1006） |
+| `profiler.get_leaks` | `enabled, limit, count, returned, truncated, live_bytes, peak_bytes, total_allocs, total_frees, leaks[]`；每项 `ptr, ptr_hex, size, frame, file, line, timestamp`；可选 `{"limit":N}`（默认 1000，最大 5000）；只读 |
+
+`profiler.get_leaks` 依赖运行期 profiler 已被启用（`v.profiler.profiler_enable()`，通常配合 `use_profiler_allocator()`）；未启用时返回 `enabled:false, count:0`。
 
 `GogcStat` 字段映射：`inuse`=`inuse`(heap_size，含 free/碎片，未 unmapped)、`free_bytes`=`free_bytes`、`unmapped`=`objcnt`、`total_bytes`=`cgocall`、`bytes_since_gc`=`x`、`obtained_from_os`=`alloc`。`free_space_divisor` 来自 `GC_get_free_space_divisor()`（BDWGC 默认 3，corona 当前运行值 50）；`full_freq`=`GC_get_full_freq()`；`is_disabled`=`GC_is_disabled()`；`non_gc_bytes`=`GC_get_non_gc_bytes()`。`gc_parallel` 来自 `GC_get_parallel()`（本机 BDWGC 未提供 `GC_count_threads()`，故以并行度代替 GC 活跃线程数）。
 

@@ -23,6 +23,7 @@ pub const command_names = [
 	'ping', 'caps', 'info', 'gc.stats', 'gc.collect', 'gc.dump',
 	'gc.set_free_space_divisor',
 	'gc.set_full_freq', 'gc.set_is_disabled', 'gc.set_non_gc_bytes',
+	'profiler.get_leaks',
 	'coro.stats', 'coro.list', 'threads', 'mem', 'fibers',
 ]
 

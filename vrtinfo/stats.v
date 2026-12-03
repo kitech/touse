@@ -3,6 +3,8 @@ module vrtinfo
 
 import os
 import time
+import v.profile
+import v.profiler // v0.5.2+, but backport to v0.5.0
 import touse.psutil
 import vcp
 import vcp.json
@@ -237,6 +239,67 @@ pub fn gc_collect_data() string {
 pub fn gc_dump_data() string {
 	C.GC_dump()
 	return jobj('"done":true')
+}
+
+// profiler.get_leaks 的可选参数：{"limit":N}，默认 1000，范围 0..5000。
+fn profiler_leaks_limit(args string) !int {
+	jo := json.parse(args)!
+	defer { jo.freeit() }
+	if !jo.isObject() {
+		return error('args must be an object')
+	}
+	n := jo.key('limit')
+	if n == nil {
+		return 1000
+	}
+	if !n.isNumber() {
+		return error('limit must be a number')
+	}
+	f := n.tonum()
+	if f != f64(int(f)) {
+		return error('limit must be an integer')
+	}
+	v := int(f)
+	if v < 0 || v > 5000 {
+		return error('limit out of range [0,5000]')
+	}
+	return v
+}
+
+// 返回 profiler 记录中“已分配但未释放”的记录；默认只返回前 1000 条。
+pub fn profiler_get_leaks_data(args string) !string {
+	limit := profiler_leaks_limit(args)!
+	enabled := profiler.profiler_is_enabled()
+	st := profiler.get_statistics()
+	leaks := profiler.get_leaks()
+	max_items := if leaks.len < limit { leaks.len } else { limit }
+	mut items := []string{cap: max_items}
+	for i, a in leaks {
+		if i >= limit {
+			break
+		}
+		items << jobj(
+			'"ptr":${u64(a.ptr)}',
+			'"ptr_hex":${jstr('0x${u64(a.ptr):x}')}',
+			'"size":${a.size}',
+			'"frame":${a.frame}',
+			'"file":${jstr(a.file)}',
+			'"line":${a.line}',
+			'"timestamp":${a.timestamp}',
+		)
+	}
+	return jobj(
+		'"enabled":${yn(enabled)}',
+		'"limit":${limit}',
+		'"count":${leaks.len}',
+		'"returned":${items.len}',
+		'"truncated":${yn(leaks.len > items.len)}',
+		'"live_bytes":${st.live_bytes}',
+		'"peak_bytes":${st.peak_bytes}',
+		'"total_allocs":${st.total_allocs}',
+		'"total_frees":${st.total_frees}',
+		'"leaks":[${items.join(',')}]',
+	)
 }
 
 pub fn coro_data() string {

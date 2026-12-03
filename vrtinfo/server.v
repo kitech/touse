@@ -114,6 +114,11 @@ fn (s &Server) handle(raw string) string {
 					return err_response(req.id, err_bad_args, err.msg())
 				}
 			}
+			'profiler.get_leaks' {
+				data = profiler_get_leaks_data(req.args) or {
+					return err_response(req.id, err_bad_args, err.msg())
+				}
+			}
 			'coro.stats' { data = coro_data() }
 			'coro.list'  { data = coro_list_data() }
 			'threads' {
