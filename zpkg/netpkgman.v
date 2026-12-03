@@ -31,6 +31,8 @@ pub const net_managers = [
 	// jspm 曾作为触发点放在中间会拖住后续源；后续修好 handle 清理和硬超时后，
 	// 顺序只作历史记录，不再依赖“必须最后”。
 	NetManager{name: 'jspm', disabled: false},
+	// fdroid: search.f-droid.org 的 JSON API（/api/search_apps），服务端最多返回 10 条。
+	NetManager{name: 'fdroid', disabled: false},
 ]
 
 const cache_ttl_ms = i64(60_000)
@@ -183,6 +185,17 @@ struct GopmSearchResp {
 	total int        @[json: 'total']
 }
 
+struct FdroidApp {
+	name    string
+	summary string
+	icon    string
+	url     string
+}
+
+struct FdroidResp {
+	apps []FdroidApp
+}
+
 pub fn manager_names() []string {
 	mut out := []string{}
 	for m in net_managers {
@@ -302,6 +315,9 @@ fn search_with(c &Client, manager string, raw_q string, limit int) ![]NetPkg {
 		}
 		'jspm' {
 			return adapter_npm_registry(c, 'jspm', q, n)
+		}
+		'fdroid' {
+			return adapter_fdroid(c, q, n)
 		}
 		else {
 			return error('未知包管理器: $manager')
@@ -641,6 +657,50 @@ fn adapter_gopm(c &Client, q string, limit int) ![]NetPkg {
 		}, limit)
 	}
 	return items
+}
+
+fn adapter_fdroid(c &Client, q string, limit int) ![]NetPkg {
+	url := 'https://search.f-droid.org/api/search_apps?q=${enc_query(q)}'
+	body := c.fetch(url, 'https://search.f-droid.org/', json_accept) or {
+		return error('fdroid: $err')
+	}
+	return parse_fdroid(body, limit) or {
+		return error('fdroid: 搜索结果解析失败: $err')
+	}
+}
+
+fn parse_fdroid(body string, limit int) ![]NetPkg {
+	r := cjsonx.decode[FdroidResp](body)!
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	for app in r.apps {
+		pkg := fdroid_pkg_from_url(app.url)
+		if pkg == '' {
+			continue
+		}
+		mut desc := app.summary
+		if app.name != '' && app.name != pkg {
+			desc = if desc == '' { app.name } else { '${app.name}: ${desc}' }
+		}
+		add_item(mut items, seen, NetPkg{
+			manager: 'fdroid'
+			name:    pkg
+			version: ''
+			desc:    desc
+			url:     app.url
+			updated: ''
+		}, limit)
+	}
+	return items
+}
+
+fn fdroid_pkg_from_url(u string) string {
+	mut s := u.trim_space()
+	for s.ends_with('/') {
+		s = s[..s.len - 1]
+	}
+	return s.all_after_last('/')
 }
 
 fn adapter_aur(c &Client, q string, limit int) ![]NetPkg {

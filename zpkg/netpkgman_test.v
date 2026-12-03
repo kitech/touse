@@ -19,6 +19,24 @@ fn test_query_encoding() {
 	assert enc_path('web scraping') == 'web%20scraping'
 }
 
+fn test_fdroid_parse() {
+	body := '{"apps":[
+		{"name":"Hello","summary":"Demo app","icon":"","url":"https://f-droid.org/en/packages/com.example.hello/"},
+		{"name":"World","summary":"Another","icon":"","url":"https://f-droid.org/en/packages/com.example.world/"}
+	]}'
+	items := parse_fdroid(body, 20) or { panic('parse_fdroid: $err') }
+	assert items.len == 2
+	assert items[0].manager == 'fdroid'
+	assert items[0].name == 'com.example.hello'
+	assert items[0].desc.contains('Demo app')
+	assert items[1].name == 'com.example.world'
+}
+
+fn test_fdroid_pkg_from_url() {
+	assert fdroid_pkg_from_url('https://f-droid.org/en/packages/org.fdroid.fdroid/') == 'org.fdroid.fdroid'
+	assert fdroid_pkg_from_url('https://f-droid.org/en/packages/org.fdroid.fdroid') == 'org.fdroid.fdroid'
+}
+
 fn test_live_search() {
 	if os.getenv('NETPKG_SMOKE') == '' {
 		return
