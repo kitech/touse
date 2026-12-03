@@ -1,6 +1,7 @@
 module http
 
 import net
+import os
 import time
 
 struct Echo {
@@ -85,6 +86,39 @@ fn status_code(resp string) int {
 		return 0
 	}
 	return parts[1].int()
+}
+
+fn header_value(resp string, name string) string {
+	key := name.to_lower()
+	for line in resp.split('\r\n') {
+		if line.to_lower().starts_with(key + ':') {
+			return line.all_after(':').trim_space()
+		}
+	}
+	return ''
+}
+
+struct StaticFixture {
+	base string
+	root string
+}
+
+fn static_fixture() StaticFixture {
+	base := os.join_path(os.temp_dir(), 'touse_http_static_test')
+	os.rmdir_all(base) or {}
+	os.mkdir_all(os.join_path(base, 'root', 'sub')) or { panic('mkdir: ${err}') }
+	os.write_file(os.join_path(base, 'root', 'index.html'), '<h1>home</h1>') or {
+		panic('write: ${err}')
+	}
+	os.write_file(os.join_path(base, 'root', 'app.js'), 'console.log(1)') or {
+		panic('write: ${err}')
+	}
+	os.write_file(os.join_path(base, 'root', 'sub', 'a.txt'), 'alpha') or { panic('write: ${err}') }
+	os.write_file(os.join_path(base, 'secret.txt'), 'secret') or { panic('write: ${err}') }
+	return StaticFixture{
+		base: base
+		root: os.join_path(base, 'root')
+	}
 }
 
 fn test_access_log_line() {
@@ -425,4 +459,234 @@ fn test_read_body_timeout() {
 	resp := fetch_partial(port, 'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n',
 		400 * time.millisecond)
 	assert status_code(resp) == 408
+}
+
+fn test_stop_wakes_blocking_accept() {
+	mut server := new_server(Config{
+		host: '127.0.0.1'
+		port: 0
+	})
+	server.get('/hello', hello_handler)
+	server.listen()!
+	server_thread := spawn server.run()
+	time.sleep(100 * time.millisecond)
+	watch := time.new_stopwatch()
+	server.stop()
+	server_thread.wait() or {}
+	assert watch.elapsed() < 1 * time.second
+}
+
+fn test_resolve_hostname_localhost() {
+	addrs := resolve_hostname('localhost', 8019)!
+	assert addrs.len > 0
+	assert int(addrs[0].port()!) == 8019
+}
+
+fn test_wildcard_dual_stack() {
+	mut server := new_server(Config{
+		host:              ''
+		port:              0
+		accept_timeout_ms: 20
+	})
+	server.get('/hello', hello_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /hello HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(resp) == 200
+	assert resp.ends_with('hello')
+}
+
+fn test_static_serves_index_and_files() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	index := fetch(port, 'GET /static/ HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(index) == 200
+	assert index.to_lower().contains('content-type: text/html')
+	assert index.ends_with('<h1>home</h1>')
+
+	js := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(js) == 200
+	assert js.to_lower().contains('content-type: text/javascript')
+	assert js.to_lower().contains('accept-ranges: bytes')
+	assert js.contains('ETag:')
+	assert js.contains('Last-Modified:')
+	assert js.ends_with('console.log(1)')
+
+	head := fetch(port, 'HEAD /static/app.js HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(head) == 200
+	assert header_value(head, 'Content-Length') == '14'
+	assert !head.ends_with('console.log(1)')
+
+	post := fetch(port, 'POST /static/app.js HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n')
+	assert status_code(post) == 405
+	assert post.to_lower().contains('allow: get, head')
+}
+
+fn test_static_redirect_not_found_and_traversal() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	redir := fetch(port, 'GET /static/sub HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(redir) == 301
+	assert header_value(redir, 'Location') == '/static/sub/'
+
+	missing := fetch(port, 'GET /static/nope.txt HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(missing) == 404
+
+	trav := fetch(port, 'GET /static/../secret.txt HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(trav) == 403
+
+	enc := fetch(port, 'GET /static/%2e%2e%2fsecret.txt HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(enc) == 403
+}
+
+fn test_static_directory_403_by_default() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /static/sub/ HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(resp) == 403
+}
+
+fn test_static_directory_listing() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix:  '/static'
+		dir:     f.root
+		listing: true
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch(port, 'GET /static/sub/ HTTP/1.1\r\nHost: x\r\n\r\n')
+	assert status_code(resp) == 200
+	assert resp.to_lower().contains('content-type: text/html')
+	assert resp.contains('a.txt')
+}
+
+fn test_static_range() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	r := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nRange: bytes=0-3\r\n\r\n')
+	assert status_code(r) == 206
+	assert header_value(r, 'Content-Range') == 'bytes 0-3/14'
+	assert r.ends_with('cons')
+
+	suffix := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nRange: bytes=-4\r\n\r\n')
+	assert status_code(suffix) == 206
+	assert header_value(suffix, 'Content-Range') == 'bytes 10-13/14'
+	assert suffix.ends_with('g(1)')
+
+	unsat := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nRange: bytes=999-\r\n\r\n')
+	assert status_code(unsat) == 416
+	assert header_value(unsat, 'Content-Range') == 'bytes */14'
+
+	multi := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nRange: bytes=0-1,3-4\r\n\r\n')
+	assert status_code(multi) == 200
+	assert multi.ends_with('console.log(1)')
+}
+
+fn test_static_conditional() {
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	mut server := new_server(base_config())
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	full := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\n\r\n')
+	tag := header_value(full, 'ETag')
+	assert tag != ''
+
+	not_mod := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nIf-None-Match: ${tag}\r\n\r\n')
+	assert status_code(not_mod) == 304
+
+	ims := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nIf-Modified-Since: Fri, 01 Jan 2100 00:00:00 GMT\r\n\r\n')
+	assert status_code(ims) == 304
+
+	other := fetch(port, 'GET /static/app.js HTTP/1.1\r\nHost: x\r\nIf-None-Match: "nope"\r\n\r\n')
+	assert status_code(other) == 200
 }

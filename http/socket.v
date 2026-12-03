@@ -23,33 +23,74 @@ pub:
 	tv_usec u64
 }
 
-// resolve_listen_addrs builds listen addresses from an IP literal.
-// The configured port is written into the address directly, so it never
-// depends on net.resolve_addrs parsing the port string.
+// resolve_listen_addrs builds listen addresses from an IP literal, hostname,
+// or the empty string for a dual-stack wildcard. The configured port is
+// written into the address directly, so it never depends on
+// net.resolve_addrs parsing the port string.
 fn resolve_listen_addrs(host string, port int) ![]net.Addr {
 	if port < 0 || port > 65535 {
 		return error('http: invalid port ${port}')
 	}
-	h := normalize_listen_host(host)
+	h := host.trim_space()
+	if h == '' {
+		// :: with IPV6_V6ONLY=0 accepts both IPv4 and IPv6; fall back to
+		// 0.0.0.0 when IPv6 is unavailable.
+		return [net.new_ip6(u16(port), [16]u8{}), net.new_ip(u16(port), [4]u8{})]
+	}
+	if h.to_lower() == 'localhost' {
+		mut ip := [4]u8{}
+		ip[0] = 127
+		ip[3] = 1
+		return [net.new_ip(u16(port), ip)]
+	}
+	nh := normalize_listen_host(h)
 	mut v4 := [4]u8{}
-	if C.inet_pton(net.AddrFamily.ip, h.str, voidptr(&v4)) == 1 {
+	if C.inet_pton(net.AddrFamily.ip, nh.str, voidptr(&v4)) == 1 {
 		return [net.new_ip(u16(port), v4)]
 	}
 	mut v6 := [16]u8{}
-	if C.inet_pton(net.AddrFamily.ip6, h.str, voidptr(&v6)) == 1 {
+	if C.inet_pton(net.AddrFamily.ip6, nh.str, voidptr(&v6)) == 1 {
 		return [net.new_ip6(u16(port), v6)]
 	}
-	return error('http: unsupported listen host "${host}" (use IPv4/IPv6 literal, localhost, or "")')
+	return resolve_hostname(nh, port)
+}
+
+fn resolve_hostname(host string, port int) ![]net.Addr {
+	mut hints := C.addrinfo{}
+	hints.ai_flags = 0
+	hints.ai_family = int(net.AddrFamily.unspec)
+	hints.ai_socktype = int(net.SocketType.tcp)
+	hints.ai_protocol = 0
+	results := &C.addrinfo(unsafe { nil })
+	sport := '${port}'
+	rc := C.getaddrinfo(&char(host.str), &char(sport.str), &hints, &results)
+	if rc != 0 {
+		return error('http: cannot resolve listen host "${host}" (getaddrinfo ${rc})')
+	}
+	defer {
+		C.freeaddrinfo(results)
+	}
+	mut out := []net.Addr{}
+	for r := unsafe { results }; !isnil(r); r = r.ai_next {
+		match unsafe { net.AddrFamily(r.ai_family) } {
+			.ip, .ip6 {
+				mut a := net.Addr{}
+				unsafe {
+					C.memcpy(voidptr(&a), r.ai_addr, usize(r.ai_addrlen))
+				}
+				out << a
+			}
+			else {}
+		}
+	}
+	if out.len == 0 {
+		return error('http: no usable address for "${host}"')
+	}
+	return out
 }
 
 fn normalize_listen_host(host string) string {
 	h := host.trim_space()
-	if h == '' {
-		return '0.0.0.0'
-	}
-	if h.to_lower() == 'localhost' {
-		return '127.0.0.1'
-	}
 	if h.starts_with('[') && h.ends_with(']') {
 		return h[1..h.len - 1]
 	}
@@ -62,6 +103,12 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 		return error('http: socket() failed (${net.error_code()})')
 	}
 	set_reuse_addr(fd)
+	if addr.family() == net.AddrFamily.ip6 {
+		zero := i32(0)
+		if C.setsockopt(fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&zero), sizeof(zero)) != 0 {
+			eprintln('http: setsockopt(IPV6_V6ONLY) failed (${net.error_code()})')
+		}
+	}
 	$if macos || ios {
 		one := i32(1)
 		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, voidptr(&one), sizeof(one)) != 0 {

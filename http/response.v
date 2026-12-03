@@ -5,9 +5,13 @@ import json
 // Response is filled by a handler and then written once by the server.
 pub struct Response {
 pub mut:
-	status  int = 200
-	headers map[string]string
-	body    []u8
+	status      int = 200
+	headers     map[string]string
+	body        []u8
+	file_path   string
+	file_size   i64
+	file_offset i64
+	file_length i64
 }
 
 // new_response returns an empty response with initialized headers.

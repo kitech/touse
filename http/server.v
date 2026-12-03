@@ -6,6 +6,10 @@ import sync
 import time
 import vcp.tcchf
 
+// accept_wake_ms is the internal accept poll interval used when the user sets
+// accept_timeout_ms to 0, so stop() can wake a blocked accept.
+const accept_wake_ms = 200
+
 // Handler handles one request. The default on_accept hook runs every
 // connection in its own thread.
 pub type Handler = fn (mut req Request, mut res Response) !
@@ -14,6 +18,13 @@ pub type Handler = fn (mut req Request, mut res Response) !
 // spawn_accept for a thread per connection, inline_accept to serve in the
 // accept loop, or your own pool/queue implementation.
 pub type AcceptHook = fn (c Conn)
+
+// PrefixRoute mounts a handler under a URL prefix.
+pub struct PrefixRoute {
+pub:
+	prefix  string
+	handler Handler
+}
 
 // AccessEntry is one nginx-style access log record.
 pub struct AccessEntry {
@@ -56,9 +67,10 @@ pub mut:
 // Server is a tinyhttpd-style blocking HTTP server.
 pub struct Server {
 pub mut:
-	config Config
-	routes map[string]Handler
-	allow  map[string][]string
+	config        Config
+	routes        map[string]Handler
+	allow         map[string][]string
+	prefix_routes []PrefixRoute
 mut:
 	listener       int = -1
 	stop_requested bool
@@ -68,11 +80,12 @@ mut:
 // new_server creates a server with routes initialized.
 pub fn new_server(config Config) &Server {
 	return &Server{
-		config:       config
-		routes:       map[string]Handler{}
-		allow:        map[string][]string{}
-		listener:     -1
-		access_mutex: sync.new_mutex()
+		config:        config
+		routes:        map[string]Handler{}
+		allow:         map[string][]string{}
+		prefix_routes: []PrefixRoute{}
+		listener:      -1
+		access_mutex:  sync.new_mutex()
 	}
 }
 
@@ -124,6 +137,51 @@ pub fn (mut s Server) any(path string, handler Handler) {
 	s.route('*', path, handler)
 }
 
+// mount registers a handler for a URL prefix. The exact prefix and
+// prefix + '/' are matched; the longest prefix wins.
+pub fn (mut s Server) mount(prefix string, handler Handler) {
+	s.prefix_routes << PrefixRoute{
+		prefix:  normalize_prefix(prefix)
+		handler: handler
+	}
+}
+
+fn normalize_prefix(prefix string) string {
+	mut p := prefix.trim_space()
+	if p == '' {
+		return '/'
+	}
+	if !p.starts_with('/') {
+		p = '/' + p
+	}
+	for p.len > 1 && p.ends_with('/') {
+		p = p[..p.len - 1]
+	}
+	return p
+}
+
+fn prefix_matches(prefix string, path string) bool {
+	if prefix == '/' {
+		return path.starts_with('/')
+	}
+	return path == prefix || path.starts_with(prefix + '/')
+}
+
+fn (s &Server) lookup_prefix(path string) ?Handler {
+	mut best_len := -1
+	mut best_idx := -1
+	for i, pr in s.prefix_routes {
+		if prefix_matches(pr.prefix, path) && pr.prefix.len > best_len {
+			best_len = pr.prefix.len
+			best_idx = i
+		}
+	}
+	if best_idx >= 0 {
+		return s.prefix_routes[best_idx].handler
+	}
+	return none
+}
+
 // listen creates and binds the listening socket. Calling it twice is a no-op.
 pub fn (mut s Server) listen() ! {
 	if s.listener >= 0 {
@@ -139,7 +197,12 @@ pub fn (mut s Server) listen() ! {
 			last_err = err
 			continue
 		}
-		set_recv_timeout(fd, s.config.accept_timeout_ms)
+		poll_ms := if s.config.accept_timeout_ms > 0 {
+			s.config.accept_timeout_ms
+		} else {
+			accept_wake_ms
+		}
+		set_recv_timeout(fd, poll_ms)
 		s.listener = fd
 		s.stop_requested = false
 		return
@@ -424,7 +487,7 @@ fn (c Conn) serve_request() {
 		target:     req.raw_target
 		version:    req.version
 		status:     res.status
-		body_bytes: response_body_bytes(req.method, res.status, res.body.len)
+		body_bytes: response_body_bytes(req.method, res.status, res.body_len())
 		referer:    req.headers['referer']
 		user_agent: req.headers['user-agent']
 		time:       time.now()
@@ -434,26 +497,34 @@ fn (c Conn) serve_request() {
 
 fn (s &Server) handle_request(mut req Request, mut res Response) {
 	if h := s.lookup(req.method, req.path) {
-		h(mut req, mut res) or {
-			eprintln('http: handler ${req.method} ${req.path} failed: ${err}')
-			res.headers = map[string]string{}
-			if err is JsonBodyError {
-				res.set_status(400)
-				res.text('invalid json body\n')
-			} else {
-				res.set_status(500)
-				res.text('internal server error\n')
-			}
-		}
+		run_handler(h, mut req, mut res)
 		return
 	}
 	if req.path in s.allow {
 		res.set_status(405)
 		res.header('Allow', allow_header(s.allow[req.path]))
 		res.text('method not allowed\n')
-	} else {
-		res.set_status(404)
-		res.text('not found\n')
+		return
+	}
+	if h := s.lookup_prefix(req.path) {
+		run_handler(h, mut req, mut res)
+		return
+	}
+	res.set_status(404)
+	res.text('not found\n')
+}
+
+fn run_handler(h Handler, mut req Request, mut res Response) {
+	h(mut req, mut res) or {
+		eprintln('http: handler ${req.method} ${req.path} failed: ${err}')
+		res.headers = map[string]string{}
+		if err is JsonBodyError {
+			res.set_status(400)
+			res.text('invalid json body\n')
+		} else {
+			res.set_status(500)
+			res.text('internal server error\n')
+		}
 	}
 }
 
@@ -488,7 +559,7 @@ fn (s &Server) write_error(fd int, peer string, method string, target string, ve
 		target:     target
 		version:    version
 		status:     status
-		body_bytes: response_body_bytes(method, status, res.body.len)
+		body_bytes: response_body_bytes(method, status, res.body_len())
 		time:       time.now()
 		duration:   elapsed
 	})
@@ -516,9 +587,14 @@ fn write_response(fd int, method string, res Response, server_name string, write
 		}
 		out << '${sanitize_header(k)}: ${sanitize_header(v)}\r\n'.bytes()
 	}
-	if !has_content_type && res.body.len > 0 && res.status != 204 && res.status != 304
-		&& !(res.status >= 100 && res.status < 200) {
-		out << 'Content-Type: ${sniff_content_type(res.body)}\r\n'.bytes()
+	if !has_content_type && (res.body.len > 0 || res.file_path != '') && res.status != 204
+		&& res.status != 304 && !(res.status >= 100 && res.status < 200) {
+		ct := if res.file_path != '' {
+			mime_type_for(res.file_path)
+		} else {
+			sniff_content_type(res.body)
+		}
+		out << 'Content-Type: ${ct}\r\n'.bytes()
 	}
 	if !has_date {
 		out << 'Date: ${time.utc().http_header_string()}\r\n'.bytes()
@@ -528,16 +604,22 @@ fn write_response(fd int, method string, res Response, server_name string, write
 	}
 	no_body := method == 'HEAD' || res.status == 204 || res.status == 304
 		|| (res.status >= 100 && res.status < 200)
+	content_length := res.body_len()
 	if method == 'HEAD' {
-		out << 'Content-Length: ${res.body.len}\r\n'.bytes()
+		out << 'Content-Length: ${content_length}\r\n'.bytes()
 	} else if res.status != 204 && res.status != 304 && !(res.status >= 100 && res.status < 200) {
-		out << 'Content-Length: ${res.body.len}\r\n'.bytes()
+		out << 'Content-Length: ${content_length}\r\n'.bytes()
 	}
 	out << 'Connection: close\r\n\r\n'.bytes()
 	wsw := time.new_stopwatch()
 	send_all(fd, out, write_timeout_ms, wsw)!
-	if !no_body && res.body.len > 0 {
-		send_all(fd, res.body, write_timeout_ms, wsw)!
+	if !no_body {
+		if res.file_path != '' {
+			send_file_body(fd, res.file_path, res.file_offset, res.file_length, write_timeout_ms,
+				wsw)!
+		} else if res.body.len > 0 {
+			send_all(fd, res.body, write_timeout_ms, wsw)!
+		}
 	}
 }
 

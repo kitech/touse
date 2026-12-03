@@ -47,6 +47,14 @@ curl -i http://127.0.0.1:8080/hello
 curl -i -X POST -d '{"name":"v"}' http://127.0.0.1:8080/echo
 ```
 
+## 监听地址（host）
+
+- `''`：双栈通配，优先 `::`（`IPV6_V6ONLY=0`），IPv6 不可用时回退 `0.0.0.0`。
+- `'0.0.0.0'` / `'::'`：明确的 IPv4 / IPv6 通配。
+- IPv4/IPv6 字面量；IPv6 可带方括号，如 `'[::1]'`。
+- `'localhost'`：映射到 `127.0.0.1`。
+- 其他主机名：用 `getaddrinfo` 解析，端口由配置直接写入，取第一个可用地址。
+
 ## 路由与 handler
 
 ```v
@@ -60,6 +68,38 @@ pub type Handler = fn (mut req Request, mut res Response) !
 匹配规则：method + path 精确匹配；`*` 匹配任意方法。
 `HEAD` 没有显式路由时复用 `GET`，只发送响应头。
 路径存在但方法不匹配时返回 `405`，并带 `Allow`。
+
+## 静态文件
+
+```v
+server.static(StaticOptions{
+	prefix:  '/static'     // URL 前缀
+	dir:     './public'    // 本地目录
+	index:   'index.html'  // 目录索引
+	listing: false         // 默认 false：无 index 时 403
+})
+```
+
+- 只处理 `GET` / `HEAD`，其他方法返回 `405`。
+- `GET /static/sub` → `301` 到 `/static/sub/`。
+- 设置 `Content-Type`、`Last-Modified`、`ETag`、`Accept-Ranges`。
+- 条件请求：`If-None-Match`、`If-Modified-Since` → `304`。
+- Range：单段 `bytes=start-end` / `bytes=start-` / `bytes=-suffix` → `206`；
+  不可满足 → `416`；多段或非法 Range 忽略，返回 `200` 完整内容。
+- 目录无 `index.html` 时：
+  - `listing: false` → `403`
+  - `listing: true` → HTML 目录列表
+- 路径会 percent-decode，拒绝 `..`、反斜杠、`%00`，并用 `real_path` 校验不逃出根目录。
+- 文件按 64 KiB 分块发送，不整体读入内存。
+
+底层 API：
+
+```v
+server.mount('/assets', static_handler(StaticOptions{
+	dir:    './assets'
+	prefix: '/assets'
+}))
+```
 
 ## Request
 
@@ -89,9 +129,13 @@ pub fn (r &Request) json[T]() !T
 ```v
 pub struct Response {
 pub mut:
-	status  int = 200
-	headers map[string]string
-	body    []u8
+	status      int = 200
+	headers     map[string]string
+	body        []u8
+	file_path   string
+	file_size   i64
+	file_offset i64
+	file_length i64
 }
 
 pub fn (mut r Response) set_status(code int)
@@ -102,7 +146,12 @@ pub fn (mut r Response) json[T](value T)
 pub fn (mut r Response) write(body []u8)
 pub fn (mut r Response) redirect(location string)
 pub fn (mut r Response) redirect_with_status(location string, status int)
+pub fn (mut r Response) send_file(path string) !
+pub fn (r &Response) body_len() int
 ```
+
+`send_file()` 会把文件作为流式 body 发送；`body_len()` 返回实际发送的字节数
+（文件响应为 `file_length`，普通响应为 `body.len`）。
 
 服务器统一写入 `Date`（UTC）、`Server`、`Content-Length`、`Connection: close`。
 body 非空且 handler 未设置 `Content-Type` 时，会按内容补默认类型（JSON / HTML / text）。
@@ -180,7 +229,9 @@ mut server := http.new_server(http.Config{
 | `read_header_timeout_ms` | `60000` | `408` |
 | `read_timeout_ms` | `60000` | `408` |
 | `write_timeout_ms` | `60000` | 关闭连接 |
-| `accept_timeout_ms` | `0`（纯阻塞） | 仅用于测试/快速退出 |
+| `accept_timeout_ms` | `0`（内部 200ms 轮询） | 仅用于 accept 唤醒/测试 |
+
+- `accept_timeout_ms` 为 `0` 时内部每 200ms 轮询一次，`stop()` 最多约 200ms 生效。
 
 - `read_header_timeout_ms`：从连接开始读到 header 完整的总时长。
 - `read_timeout_ms`：从连接开始读到 body 读完的总时长（Go `ReadTimeout` 语义）。
@@ -210,6 +261,7 @@ http/
 ├── response.v             # Response
 ├── socket.v               # 跨平台 C socket 封装
 ├── server.v               # Server / 路由 / accept 循环 / on_accept
+├── static.v               # 静态文件 / 目录列表 / Range / 条件请求
 ├── http_test.v            # 测试
 ├── example/main.v         # 示例
 └── thirdparty/picohttpparser/
