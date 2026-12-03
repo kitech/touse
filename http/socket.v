@@ -10,6 +10,7 @@ $if windows {
 	#include <netinet/in.h>
 	#include <netinet/tcp.h>
 	#include <sys/time.h>
+	#include <arpa/inet.h>
 	#include <unistd.h>
 	#include <errno.h>
 }
@@ -21,6 +22,39 @@ pub:
 	tv_usec u64
 }
 
+// resolve_listen_addrs builds listen addresses from an IP literal.
+// The configured port is written into the address directly, so it never
+// depends on net.resolve_addrs parsing the port string.
+fn resolve_listen_addrs(host string, port int) ![]net.Addr {
+	if port < 0 || port > 65535 {
+		return error('http: invalid port ${port}')
+	}
+	h := normalize_listen_host(host)
+	mut v4 := [4]u8{}
+	if C.inet_pton(net.AddrFamily.ip, h.str, voidptr(&v4)) == 1 {
+		return [net.new_ip(u16(port), v4)]
+	}
+	mut v6 := [16]u8{}
+	if C.inet_pton(net.AddrFamily.ip6, h.str, voidptr(&v6)) == 1 {
+		return [net.new_ip6(u16(port), v6)]
+	}
+	return error('http: unsupported listen host "${host}" (use IPv4/IPv6 literal, localhost, or "")')
+}
+
+fn normalize_listen_host(host string) string {
+	h := host.trim_space()
+	if h == '' {
+		return '0.0.0.0'
+	}
+	if h.to_lower() == 'localhost' {
+		return '127.0.0.1'
+	}
+	if h.starts_with('[') && h.ends_with(']') {
+		return h[1..h.len - 1]
+	}
+	return h
+}
+
 fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 	fd := C.socket(addr.family(), net.SocketType.tcp, 0)
 	if fd < 0 {
@@ -29,7 +63,9 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 	set_reuse_addr(fd)
 	$if macos || ios {
 		one := i32(1)
-		C.setsockopt(fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, voidptr(&one), sizeof(one))
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_NOSIGPIPE, voidptr(&one), sizeof(one)) != 0 {
+			eprintln('http: setsockopt(SO_NOSIGPIPE) failed (${net.error_code()})')
+		}
 	}
 	if C.bind(fd, addr, addr.len()) != 0 {
 		code := net.error_code()
@@ -46,7 +82,9 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 
 fn set_reuse_addr(fd int) {
 	one := i32(1)
-	C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, voidptr(&one), sizeof(one))
+	if C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, voidptr(&one), sizeof(one)) != 0 {
+		eprintln('http: setsockopt(SO_REUSEADDR) failed (${net.error_code()})')
+	}
 }
 
 fn set_accept_timeout(fd int, ms int) {
@@ -55,13 +93,17 @@ fn set_accept_timeout(fd int, ms int) {
 	}
 	$if windows {
 		value := u32(ms)
-		C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&value), sizeof(value))
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&value), sizeof(value)) != 0 {
+			eprintln('http: setsockopt(SO_RCVTIMEO) failed (${net.error_code()})')
+		}
 	} $else {
 		tv := C.timeval{
 			tv_sec:  u64(ms / 1000)
 			tv_usec: u64((ms % 1000) * 1000)
 		}
-		C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&tv), sizeof(tv))
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&tv), sizeof(tv)) != 0 {
+			eprintln('http: setsockopt(SO_RCVTIMEO) failed (${net.error_code()})')
+		}
 	}
 }
 
@@ -72,14 +114,25 @@ fn accept_socket(fd int) int {
 }
 
 fn peer_string(fd int) string {
-	return net.addr_from_socket_handle(fd).str()
+	peer := net.peer_addr_from_socket_handle(fd) or {
+		eprintln('http: getpeername() failed: ${err}')
+		return ''
+	}
+	return peer.str()
 }
 
 fn recv_some(fd int, mut buf []u8) int {
 	if buf.len == 0 {
 		return 0
 	}
-	return C.recv(fd, voidptr(buf.data), usize(buf.len), 0)
+	n := C.recv(fd, voidptr(buf.data), usize(buf.len), 0)
+	if n < 0 {
+		code := net.error_code()
+		if code != net.error_eintr {
+			eprintln('http: recv() failed on fd ${fd} (${code})')
+		}
+	}
+	return n
 }
 
 fn send_all(fd int, data []u8) ! {
@@ -106,6 +159,7 @@ fn shutdown_socket(fd int) {
 		return
 	}
 	// 2 == SHUT_RDWR on POSIX and SD_BOTH on Windows.
+	// ENOTCONN 对监听 socket 是正常结果，这里有意忽略返回值。
 	C.shutdown(fd, 2)
 }
 
@@ -114,8 +168,12 @@ fn close_socket(fd int) {
 		return
 	}
 	$if windows {
-		C.closesocket(fd)
+		if C.closesocket(fd) != 0 {
+			eprintln('http: closesocket() failed (${net.error_code()})')
+		}
 	} $else {
-		C.close(fd)
+		if C.close(fd) != 0 {
+			eprintln('http: close() failed (${net.error_code()})')
+		}
 	}
 }

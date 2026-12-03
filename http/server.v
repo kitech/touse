@@ -100,11 +100,13 @@ pub fn (mut s Server) listen() ! {
 	if s.listener >= 0 {
 		return
 	}
-	addrs := net.resolve_addrs(endpoint(s.config.host, s.config.port), .unspec, .tcp)!
-	mut last_err := error('http: no usable address')
+	// dont use net.resolve_addrs
+	addrs := resolve_listen_addrs(s.config.host, s.config.port)!
+	mut last_err := error('http: no usable address or $addrs')
 	for a in addrs {
 		mut bound := a
 		fd := open_tcp_listener(&bound, s.config.backlog) or {
+			eprintln('http: cannot listen on ${bound.str()}: ${err}')
 			last_err = err
 			continue
 		}
@@ -168,6 +170,7 @@ fn (mut s Server) accept_loop() ! {
 			if code in [net.error_ewouldblock, net.error_eagain, net.error_eintr] {
 				continue
 			}
+			eprintln('http: accept() failed (${code})')
 			return error('http: accept() failed (${code})')
 		}
 		hook(Conn{
@@ -294,7 +297,10 @@ fn (c Conn) serve_request() {
 	if expect_value != '' {
 		if version == '1.1' && expect_value.to_lower() == '100-continue' {
 			if content_length > 0 {
-				send_all(c.fd, 'HTTP/1.1 100 Continue\r\n\r\n'.bytes()) or { return }
+				send_all(c.fd, 'HTTP/1.1 100 Continue\r\n\r\n'.bytes()) or {
+					eprintln('http: writing 100-continue to ${c.peer} failed: ${err}')
+					return
+				}
 			}
 		} else {
 			write_error(c.fd, p.method, 417, server.config.server_name)
@@ -340,12 +346,15 @@ fn (c Conn) serve_request() {
 	}
 	mut res := new_response()
 	server.handle_request(mut req, mut res)
-	write_response(c.fd, req.method, res, server.config.server_name) or {}
+	write_response(c.fd, req.method, res, server.config.server_name) or {
+		eprintln('http: writing response to ${c.peer} failed: ${err}')
+	}
 }
 
 fn (s &Server) handle_request(mut req Request, mut res Response) {
 	if h := s.lookup(req.method, req.path) {
 		h(mut req, mut res) or {
+			eprintln('http: handler ${req.method} ${req.path} failed: ${err}')
 			res.headers = map[string]string{}
 			if err is JsonBodyError {
 				res.set_status(400)
@@ -389,7 +398,9 @@ fn write_error(fd int, method string, status int, server_name string) {
 	mut res := new_response()
 	res.set_status(status)
 	res.text('${status} ${status_text(status)}\n')
-	write_response(fd, method, res, server_name) or {}
+	write_response(fd, method, res, server_name) or {
+		eprintln('http: writing ${status} response failed: ${err}')
+	}
 }
 
 fn write_response(fd int, method string, res Response, server_name string) ! {
@@ -446,16 +457,6 @@ fn normalize_path(path string) string {
 		return '/' + path
 	}
 	return path
-}
-
-fn endpoint(host string, port int) string {
-	if host == '' {
-		return ':${port}'
-	}
-	if host.contains(':') && !host.starts_with('[') {
-		return '[${host}]:${port}'
-	}
-	return '${host}:${port}'
 }
 
 fn status_text(code int) string {
