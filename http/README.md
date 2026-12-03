@@ -8,6 +8,7 @@
 - socket 直接调用 C 的 `socket/bind/listen/accept/recv/send`，POSIX 与 Windows 双分支，
   不依赖 `net.http`。
 - `on_accept` 钩子可替换：默认每连接一个线程，也可以 inline 或接自己的线程池。
+- 默认输出 nginx combined 风格的 access log，可用 `access_log` / `on_access_log` 控制。
 
 ## 快速开始
 
@@ -136,6 +137,36 @@ fn worker() {
 	}
 }
 ```
+
+## 访问日志（access log）
+
+默认每个响应打印一行 nginx combined 风格日志到 stdout：
+
+```text
+127.0.0.1:54321 - - [03/Dec/2026:19:47:39 +0800] "GET /hello?x=1 HTTP/1.1" 200 16 "-" "curl/8.0"
+```
+
+字段顺序与 nginx 一致：
+
+```text
+$remote_addr - $remote_user [$time_local] "$request" $status $body_bytes_sent "$http_referer" "$http_user_agent"
+```
+
+- `$remote_addr` 实际是 `host:port`（`net.Addr.str()`）。
+- `$body_bytes_sent`：`HEAD`、`1xx`、`204`、`304` 记为 `0`。
+- 日志里的 CR/LF/TAB/双引号会被替换，避免日志注入。
+- 关闭：`http.Config{ access_log: false }`。
+- 自定义输出（写文件、转发等）：
+
+```v
+mut server := http.new_server(http.Config{
+	on_access_log: fn (e http.AccessEntry) {
+		println(e.line()) // 或写入自己的 writer
+	}
+})
+```
+
+`AccessEntry` 暴露 `remote/method/target/version/status/body_bytes/referer/user_agent/time`。
 
 ## 请求限制
 

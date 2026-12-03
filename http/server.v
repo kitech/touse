@@ -13,6 +13,24 @@ pub type Handler = fn (mut req Request, mut res Response) !
 // accept loop, or your own pool/queue implementation.
 pub type AcceptHook = fn (c Conn)
 
+// AccessEntry is one nginx-style access log record.
+pub struct AccessEntry {
+pub:
+	remote     string
+	method     string
+	target     string
+	version    string
+	status     int
+	body_bytes int
+	referer    string
+	user_agent string
+	time       time.Time
+}
+
+// AccessHook receives every access log entry. The default prints one combined
+// log line to stdout.
+pub type AccessHook = fn (entry AccessEntry)
+
 // Config controls the listener and request limits.
 pub struct Config {
 pub mut:
@@ -24,6 +42,8 @@ pub mut:
 	accept_timeout_ms int    = 0
 	server_name       string = 'touse-http'
 	on_accept         ?AcceptHook
+	access_log        bool = true
+	on_access_log     ?AccessHook
 }
 
 // Server is a tinyhttpd-style blocking HTTP server.
@@ -102,7 +122,7 @@ pub fn (mut s Server) listen() ! {
 	}
 	// dont use net.resolve_addrs
 	addrs := resolve_listen_addrs(s.config.host, s.config.port)!
-	mut last_err := error('http: no usable address or $addrs')
+	mut last_err := error('http: no usable address or ${addrs}')
 	for a in addrs {
 		mut bound := a
 		fd := open_tcp_listener(&bound, s.config.backlog) or {
@@ -224,17 +244,17 @@ fn (c Conn) serve_request() {
 		parsed = parse_request(buf, prev_len)
 		if parsed.status > 0 {
 			if parsed.status > server.config.max_header_size {
-				write_error(c.fd, 'GET', 431, server.config.server_name)
+				server.write_error(c.fd, c.peer, '-', '-', '-', 431)
 				return
 			}
 			break
 		}
 		if parsed.status == -1 {
-			write_error(c.fd, 'GET', 400, server.config.server_name)
+			server.write_error(c.fd, c.peer, '-', '-', '-', 400)
 			return
 		}
 		if buf.len > server.config.max_header_size {
-			write_error(c.fd, 'GET', 431, server.config.server_name)
+			server.write_error(c.fd, c.peer, '-', '-', '-', 431)
 			return
 		}
 		prev_len = usize(buf.len)
@@ -272,25 +292,25 @@ fn (c Conn) serve_request() {
 	}
 	version := '1.${p.version}'
 	if transfer_encoding != '' {
-		write_error(c.fd, p.method, 501, server.config.server_name)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 501)
 		return
 	}
 	mut content_length := i64(0)
 	if content_lengths.len > 1 {
-		write_error(c.fd, p.method, 400, server.config.server_name)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
 		return
 	}
 	if content_lengths.len == 1 {
 		content_length = strconv.atoi64(content_lengths[0]) or {
-			write_error(c.fd, p.method, 400, server.config.server_name)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
 			return
 		}
 		if content_length < 0 {
-			write_error(c.fd, p.method, 400, server.config.server_name)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
 			return
 		}
 		if content_length > i64(server.config.max_body_size) {
-			write_error(c.fd, p.method, 413, server.config.server_name)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 413)
 			return
 		}
 	}
@@ -303,7 +323,7 @@ fn (c Conn) serve_request() {
 				}
 			}
 		} else {
-			write_error(c.fd, p.method, 417, server.config.server_name)
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 417)
 			return
 		}
 	}
@@ -316,7 +336,7 @@ fn (c Conn) serve_request() {
 		query = target[qi + 1..]
 	}
 	if path != '*' && !path.starts_with('/') {
-		write_error(c.fd, p.method, 400, server.config.server_name)
+		server.write_error(c.fd, c.peer, p.method, p.path, version, 400)
 		return
 	}
 	mut body := []u8{cap: int(content_length)}
@@ -349,6 +369,17 @@ fn (c Conn) serve_request() {
 	write_response(c.fd, req.method, res, server.config.server_name) or {
 		eprintln('http: writing response to ${c.peer} failed: ${err}')
 	}
+	server.log_access(AccessEntry{
+		remote:     req.remote
+		method:     req.method
+		target:     req.raw_target
+		version:    req.version
+		status:     res.status
+		body_bytes: response_body_bytes(req.method, res.status, res.body.len)
+		referer:    req.headers['referer']
+		user_agent: req.headers['user-agent']
+		time:       time.now()
+	})
 }
 
 fn (s &Server) handle_request(mut req Request, mut res Response) {
@@ -394,13 +425,22 @@ fn (s &Server) lookup(method string, path string) ?Handler {
 	return none
 }
 
-fn write_error(fd int, method string, status int, server_name string) {
+fn (s &Server) write_error(fd int, peer string, method string, target string, version string, status int) {
 	mut res := new_response()
 	res.set_status(status)
 	res.text('${status} ${status_text(status)}\n')
-	write_response(fd, method, res, server_name) or {
+	write_response(fd, method, res, s.config.server_name) or {
 		eprintln('http: writing ${status} response failed: ${err}')
 	}
+	s.log_access(AccessEntry{
+		remote:     peer
+		method:     method
+		target:     target
+		version:    version
+		status:     status
+		body_bytes: response_body_bytes(method, status, res.body.len)
+		time:       time.now()
+	})
 }
 
 fn write_response(fd int, method string, res Response, server_name string) ! {
@@ -439,6 +479,42 @@ fn write_response(fd int, method string, res Response, server_name string) ! {
 	if !no_body && res.body.len > 0 {
 		send_all(fd, res.body)!
 	}
+}
+
+// log_access writes one access log entry, or forwards it to the custom hook.
+fn (s &Server) log_access(entry AccessEntry) {
+	if !s.config.access_log {
+		return
+	}
+	if hook := s.config.on_access_log {
+		hook(entry)
+		return
+	}
+	println(entry.line())
+}
+
+fn (e AccessEntry) line() string {
+	request := if e.method == '' || e.method == '-' {
+		'-'
+	} else {
+		'${e.method} ${e.target} HTTP/${e.version}'
+	}
+	remote := if e.remote == '' { '-' } else { e.remote }
+	referer := if e.referer == '' { '-' } else { e.referer }
+	ua := if e.user_agent == '' { '-' } else { e.user_agent }
+	ts := e.time.custom_format('DD/MMM/YYYY:HH:mm:ss ZZ')
+	return '${remote} - - [${ts}] "${sanitize_log(request)}" ${e.status} ${e.body_bytes} "${sanitize_log(referer)}" "${sanitize_log(ua)}"'
+}
+
+fn sanitize_log(s string) string {
+	return s.replace('\r', ' ').replace('\n', ' ').replace('\t', ' ').replace('"', "'")
+}
+
+fn response_body_bytes(method string, status int, body_len int) int {
+	if method == 'HEAD' || status == 204 || status == 304 || (status >= 100 && status < 200) {
+		return 0
+	}
+	return body_len
 }
 
 fn allow_header(methods []string) string {

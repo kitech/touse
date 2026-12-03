@@ -63,6 +63,38 @@ fn status_code(resp string) int {
 	return parts[1].int()
 }
 
+fn test_access_log_line() {
+	e := AccessEntry{
+		remote:     '127.0.0.1:1234'
+		method:     'GET'
+		target:     '/hello?x=1'
+		version:    '1.1'
+		status:     200
+		body_bytes: 5
+		referer:    'http://x/'
+		user_agent: 'curl/8'
+		time:       time.now()
+	}
+	line := e.line()
+	assert line.starts_with('127.0.0.1:1234 - - [')
+	assert line.contains('"GET /hello?x=1 HTTP/1.1" 200 5 "http://x/" "curl/8"')
+}
+
+fn test_access_log_sanitizes() {
+	e := AccessEntry{
+		remote:  '127.0.0.1:1234'
+		method:  'GET'
+		target:  '/x"\r\nforged'
+		version: '1.1'
+		status:  400
+		time:    time.now()
+	}
+	line := e.line()
+	assert !line.contains('\r')
+	assert !line.contains('\n')
+	assert line.contains("/x'  forged HTTP/1.1")
+}
+
 fn test_get_404_head_and_405() {
 	mut server := new_server(base_config())
 	server.get('/hello', hello_handler)
