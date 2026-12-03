@@ -33,6 +33,10 @@ pub const net_managers = [
 	NetManager{name: 'jspm', disabled: false},
 	// fdroid: search.f-droid.org 的 JSON API（/api/search_apps），服务端最多返回 10 条。
 	NetManager{name: 'fdroid', disabled: false},
+	// ppa: Launchpad 没有全局搜索 API，抓 +ppas 搜索页 HTML，每页 75 条。
+	NetManager{name: 'ppa', disabled: false},
+	// docker: Docker Hub v2 搜索接口，只查搜索结果，不下载镜像。
+	NetManager{name: 'docker', disabled: true},
 ]
 
 const cache_ttl_ms = i64(60_000)
@@ -196,6 +200,27 @@ struct FdroidResp {
 	apps []FdroidApp
 }
 
+struct PpaPage {
+	items []NetPkg
+	next  string
+}
+
+struct DockerRepo {
+	repo_name         string @[json: 'repo_name']
+	short_description string @[json: 'short_description']
+	is_official       bool   @[json: 'is_official']
+}
+
+struct DockerSearchResp {
+	next    string       @[json: 'next']
+	results []DockerRepo @[json: 'results']
+}
+
+struct DockerPage {
+	items []NetPkg
+	next  string
+}
+
 pub fn manager_names() []string {
 	mut out := []string{}
 	for m in net_managers {
@@ -318,6 +343,12 @@ fn search_with(c &Client, manager string, raw_q string, limit int) ![]NetPkg {
 		}
 		'fdroid' {
 			return adapter_fdroid(c, q, n)
+		}
+		'ppa' {
+			return adapter_ppa(c, q, n)
+		}
+		'docker' {
+			return adapter_docker(c, q, n)
 		}
 		else {
 			return error('未知包管理器: $manager')
@@ -701,6 +732,179 @@ fn fdroid_pkg_from_url(u string) string {
 		s = s[..s.len - 1]
 	}
 	return s.all_after_last('/')
+}
+
+fn adapter_ppa(c &Client, q string, limit int) ![]NetPkg {
+	mut url := 'https://launchpad.net/ubuntu/+ppas?name_filter=${enc_query(q)}'
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	max_pages := (limit + 74) / 75
+	mut pages := 0
+	for pages < max_pages && items.len < limit {
+		body := c.fetch(url, 'https://launchpad.net/ubuntu/+ppas', html_accept) or {
+			if items.len > 0 {
+				break
+			}
+			return error('ppa: $err')
+		}
+		page := parse_ppa(body, limit - items.len) or {
+			if items.len > 0 {
+				break
+			}
+			return error('ppa: 搜索结果解析失败: $err')
+		}
+		for it in page.items {
+			add_item(mut items, seen, it, limit)
+		}
+		if page.next == '' || page.next == url {
+			break
+		}
+		url = page.next
+		pages++
+	}
+	return items
+}
+
+fn parse_ppa(body string, limit int) !PpaPage {
+	doc := htmpar.gumbo_new_document(body) or {
+		return error('HTML 解析失败: $err')
+	}
+	defer { doc.free() }
+	root := doc.document()
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	for row in dom_find_all(root, 'ppa_batch_row') {
+		tds := dom_find_all_tag(row, 'td')
+		if tds.len < 2 {
+			continue
+		}
+		link := dom_first_link(tds[0]) or { continue }
+		href := link.attr('href')
+		name := ppa_name_from_href(href)
+		if name == '' {
+			continue
+		}
+		add_item(mut items, seen, NetPkg{
+			manager: 'ppa'
+			name:    name
+			version: ''
+			desc:    dom_text(tds[1])
+			url:     ppa_abs_url(href)
+			updated: ''
+		}, limit)
+	}
+	return PpaPage{
+		items: items
+		next:  ppa_next_url(root)
+	}
+}
+
+fn ppa_name_from_href(href string) string {
+	i := href.index('/~') or { return '' }
+	s := href[i + 2..]
+	j := s.index('/+archive/') or { return '' }
+	owner := s[..j]
+	rest := s[j + '/+archive/'.len..]
+	if !rest.starts_with('ubuntu/') {
+		return ''
+	}
+	archive := rest['ubuntu/'.len..]
+	if owner == '' || archive == '' {
+		return ''
+	}
+	return 'ppa:${owner}/${archive}'
+}
+
+fn ppa_abs_url(href string) string {
+	if href.starts_with('http://') || href.starts_with('https://') {
+		return href
+	}
+	if href.starts_with('/') {
+		return 'https://launchpad.net${href}'
+	}
+	return 'https://launchpad.net/${href}'
+}
+
+fn ppa_next_url(root htmpar.GumboNodeRef) string {
+	for n in dom_find_all(root, 'next') {
+		href := n.attr('href')
+		if href == '' {
+			continue
+		}
+		return ppa_abs_url(href.replace('&amp;', '&'))
+	}
+	return ''
+}
+
+fn adapter_docker(c &Client, q string, limit int) ![]NetPkg {
+	page_size := if limit < 100 { limit } else { 100 }
+	mut url := 'https://hub.docker.com/v2/search/repositories/?query=${enc_query(q)}&page_size=${page_size}'
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	max_pages := (limit + page_size - 1) / page_size
+	mut pages := 0
+	for pages < max_pages && items.len < limit {
+		body := c.fetch(url, 'https://hub.docker.com/', json_accept) or {
+			if items.len > 0 {
+				break
+			}
+			return error('docker: $err')
+		}
+		page := parse_docker(body, limit - items.len) or {
+			if items.len > 0 {
+				break
+			}
+			return error('docker: 搜索结果解析失败: $err')
+		}
+		for it in page.items {
+			add_item(mut items, seen, it, limit)
+		}
+		if page.next == '' || page.next == url {
+			break
+		}
+		url = page.next
+		pages++
+	}
+	return items
+}
+
+fn parse_docker(body string, limit int) !DockerPage {
+	r := cjsonx.decode[DockerSearchResp](body)!
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	for repo in r.results {
+		name := repo.repo_name.trim_space()
+		if name == '' {
+			continue
+		}
+		add_item(mut items, seen, NetPkg{
+			manager: 'docker'
+			name:    name
+			version: ''
+			desc:    repo.short_description
+			url:     docker_repo_url(name, repo.is_official)
+			updated: ''
+		}, limit)
+	}
+	return DockerPage{
+		items: items
+		next:  r.next
+	}
+}
+
+fn docker_repo_url(name string, official bool) string {
+	if official {
+		mut n := name
+		if n.starts_with('library/') {
+			n = n['library/'.len..]
+		}
+		return 'https://hub.docker.com/_/$n'
+	}
+	return 'https://hub.docker.com/r/$name'
 }
 
 fn adapter_aur(c &Client, q string, limit int) ![]NetPkg {
