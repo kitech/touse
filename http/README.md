@@ -1,0 +1,189 @@
+# touse/http
+
+一个 tinyhttpd 风格的阻塞式 HTTP/1.x 服务器，用 V 实现：
+
+- `accept` 阻塞、每连接阻塞读写、一次请求后关闭连接（没有 keep-alive / pipelining）。
+- 请求行与请求头由 **C 原版 picohttpparser** 解析（vendored 在 `thirdparty/picohttpparser/`）。
+- 带 handler 注册、简化 JSON 请求/响应，JSON 解析失败自动 `400`。
+- socket 直接调用 C 的 `socket/bind/listen/accept/recv/send`，POSIX 与 Windows 双分支，
+  不依赖 `net.http`。
+- `on_accept` 钩子可替换：默认每连接一个线程，也可以 inline 或接自己的线程池。
+
+## 快速开始
+
+```v
+import touse.http
+
+struct Message {
+	name string
+}
+
+fn hello(mut req http.Request, mut res http.Response) ! {
+	res.json(Message{ name: 'touse' })
+}
+
+fn echo(mut req http.Request, mut res http.Response) ! {
+	msg := req.json[Message]()! // 失败会变成 400
+	res.json(msg)
+}
+
+fn main() {
+	mut server := http.new_server(http.Config{
+		host: '127.0.0.1'
+		port: 8080
+	})
+	server.get('/hello', hello)
+	server.post('/echo', echo)
+	server.run() or { eprintln('http: ${err}') }
+}
+```
+
+运行示例：
+
+```bash
+v run http/example
+curl -i http://127.0.0.1:8080/hello
+curl -i -X POST -d '{"name":"v"}' http://127.0.0.1:8080/echo
+```
+
+## 路由与 handler
+
+```v
+pub type Handler = fn (mut req Request, mut res Response) !
+```
+
+- `server.get/post/put/patch/delete/head(path, handler)`
+- `server.any(path, handler)`：匹配任意方法
+- `server.route(method, path, handler)`：显式注册
+
+匹配规则：method + path 精确匹配；`*` 匹配任意方法。
+`HEAD` 没有显式路由时复用 `GET`，只发送响应头。
+路径存在但方法不匹配时返回 `405`，并带 `Allow`。
+
+## Request
+
+```v
+pub struct Request {
+pub mut:
+	method       string
+	path         string      // 不含 query
+	raw_target   string      // 原始 target
+	query_string string      // '?' 之后的部分
+	version      string      // 例如 '1.1'
+	headers      map[string]string // key 为小写
+	body         []u8
+	remote       string
+}
+
+pub fn (r &Request) header(name string) ?string
+pub fn (r &Request) body_text() string
+pub fn (r &Request) json[T]() !T
+```
+
+重复的普通 header 会用 `, ` 拼接。`Content-Length` 重复、非法，或
+`Transfer-Encoding` 出现时不会被静默接受。
+
+## Response
+
+```v
+pub struct Response {
+pub mut:
+	status  int = 200
+	headers map[string]string
+	body    []u8
+}
+
+pub fn (mut r Response) set_status(code int)
+pub fn (mut r Response) header(name string, value string)
+pub fn (mut r Response) text(body string)
+pub fn (mut r Response) html(body string)
+pub fn (mut r Response) json[T](value T)
+pub fn (mut r Response) write(body []u8)
+pub fn (mut r Response) redirect(location string)
+pub fn (mut r Response) redirect_with_status(location string, status int)
+```
+
+服务器统一写入 `Date`、`Server`、`Content-Length`、`Connection: close`。
+`HEAD`、`204`、`304`、`1xx` 不发送 body。
+handler 返回错误时：`json2.JsonDecodeError` → `400`，其他错误 → `500`。
+header 名/值里的 CR/LF 会被替换为空格，避免响应拆分。
+
+## 自定义 on_accept
+
+```v
+pub type AcceptHook = fn (c Conn)
+```
+
+默认是 `spawn_accept`（每连接一个线程）。也可以：
+
+```v
+mut server := http.new_server(http.Config{
+	on_accept: http.inline_accept // 在 accept 循环里直接处理
+})
+```
+
+或者实现自己的线程池：把 `c` 放进队列，工作线程调用公开的 `c.serve()`。
+
+```v
+fn my_accept(c http.Conn) {
+	queue.push(c)
+}
+
+fn worker() {
+	for {
+		c := queue.pop()
+		c.serve()
+	}
+}
+```
+
+## 请求限制
+
+| 项 | 默认值 | 超限响应 |
+| --- | --- | --- |
+| `max_header_size` | 16 KiB | `431` |
+| `max_body_size` | 8 MiB | `413` |
+| `accept_timeout_ms` | `0`（纯阻塞） | 仅用于测试/快速退出 |
+
+- 任何 `Transfer-Encoding` 都返回 `501`（未实现 chunked）。
+- `Content-Length` 重复、非数字、负数 → `400`。
+- `Expect: 100-continue` 会先发送 `100 Continue` 再读 body；其他 `Expect` → `417`。
+- 请求 target 必须是以 `/` 开头的 path（或 `*`）。
+- 响应始终 `Connection: close`，一个连接只处理一个请求。
+
+## 构建与测试
+
+```bash
+v fmt -verify http
+v test ./http
+v -o /tmp/touse_http_example http/example
+```
+
+## 目录
+
+```text
+http/
+├── pico.v                 # picohttpparser C FFI + 解析结果
+├── request.v              # Request
+├── response.v             # Response
+├── socket.v               # 跨平台 C socket 封装
+├── server.v               # Server / 路由 / accept 循环 / on_accept
+├── http_test.v            # 测试
+├── example/main.v         # 示例
+└── thirdparty/picohttpparser/
+    ├── picohttpparser.c   # 原样复制
+    ├── picohttpparser.h   # 原样复制
+    └── README.md          # 上游 README
+```
+
+## 第三方
+
+`thirdparty/picohttpparser/` 来自 picohttpparser（Kazuho Oku 等，MIT / Perl 双许可），
+`picohttpparser.c` 与 `picohttpparser.h` 为原样复制，未修改。
+
+## 说明
+
+- 这是 tinyhttpd 模型：简单、阻塞、每连接一个线程（默认）。适合小规模工具/内网服务，
+  不适合高并发生产入口。
+- Windows 分支已按 Winsock2 编写，但本仓库当前只在 Linux 上实测；Windows 需在
+  目标环境用 MSVC 或 mingw 再跑一遍测试。
