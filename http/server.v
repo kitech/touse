@@ -43,6 +43,9 @@ pub mut:
 	max_header_size         int    = 16 * 1024
 	max_body_size           int    = 8 * 1024 * 1024
 	accept_timeout_ms       int    = 0
+	read_header_timeout_ms  int    = 60000
+	read_timeout_ms         int    = 60000
+	write_timeout_ms        int    = 60000
 	server_name             string = 'touse-http'
 	on_accept               ?AcceptHook
 	access_log              bool = true
@@ -136,7 +139,7 @@ pub fn (mut s Server) listen() ! {
 			last_err = err
 			continue
 		}
-		set_accept_timeout(fd, s.config.accept_timeout_ms)
+		set_recv_timeout(fd, s.config.accept_timeout_ms)
 		s.listener = fd
 		s.stop_requested = false
 		return
@@ -241,6 +244,13 @@ pub fn inline_accept(c Conn) {
 fn (c Conn) serve_request() {
 	server := c.server
 	sw := time.new_stopwatch()
+	set_recv_timeout(c.fd, 0)
+	set_send_timeout(c.fd, server.config.write_timeout_ms)
+	header_total := if server.config.read_header_timeout_ms > 0 {
+		server.config.read_header_timeout_ms
+	} else {
+		server.config.read_timeout_ms
+	}
 	mut tmp := []u8{len: 4096}
 	mut buf := []u8{cap: 4096}
 	mut prev_len := usize(0)
@@ -265,7 +275,19 @@ fn (c Conn) serve_request() {
 			return
 		}
 		prev_len = usize(buf.len)
+		if header_total > 0 {
+			remaining := header_total - int(sw.elapsed().milliseconds())
+			if remaining <= 0 {
+				server.write_error(c.fd, c.peer, '-', '-', '-', 408, sw.elapsed())
+				return
+			}
+			set_recv_timeout(c.fd, remaining)
+		}
 		n := recv_some(c.fd, mut tmp)
+		if n == -2 {
+			server.write_error(c.fd, c.peer, '-', '-', '-', 408, sw.elapsed())
+			return
+		}
 		if n <= 0 {
 			return
 		}
@@ -328,7 +350,8 @@ fn (c Conn) serve_request() {
 	if expect_value != '' {
 		if version == '1.1' && expect_value.to_lower() == '100-continue' {
 			if content_length > 0 {
-				send_all(c.fd, 'HTTP/1.1 100 Continue\r\n\r\n'.bytes()) or {
+				send_all(c.fd, 'HTTP/1.1 100 Continue\r\n\r\n'.bytes(), server.config.write_timeout_ms,
+					time.new_stopwatch()) or {
 					eprintln('http: writing 100-continue to ${c.peer} failed: ${err}')
 					return
 				}
@@ -355,8 +378,23 @@ fn (c Conn) serve_request() {
 	if consumed < buf.len {
 		body << buf[consumed..]
 	}
+	if server.config.read_timeout_ms <= 0 {
+		set_recv_timeout(c.fd, 0)
+	}
 	for body.len < int(content_length) {
+		if server.config.read_timeout_ms > 0 {
+			remaining := server.config.read_timeout_ms - int(sw.elapsed().milliseconds())
+			if remaining <= 0 {
+				server.write_error(c.fd, c.peer, p.method, p.path, version, 408, sw.elapsed())
+				return
+			}
+			set_recv_timeout(c.fd, remaining)
+		}
 		n := recv_some(c.fd, mut tmp)
+		if n == -2 {
+			server.write_error(c.fd, c.peer, p.method, p.path, version, 408, sw.elapsed())
+			return
+		}
 		if n <= 0 {
 			return
 		}
@@ -377,7 +415,7 @@ fn (c Conn) serve_request() {
 	}
 	mut res := new_response()
 	server.handle_request(mut req, mut res)
-	write_response(c.fd, req.method, res, server.config.server_name) or {
+	write_response(c.fd, req.method, res, server.config.server_name, server.config.write_timeout_ms) or {
 		eprintln('http: writing response to ${c.peer} failed: ${err}')
 	}
 	server.log_access(AccessEntry{
@@ -441,7 +479,7 @@ fn (s &Server) write_error(fd int, peer string, method string, target string, ve
 	mut res := new_response()
 	res.set_status(status)
 	res.text('${status} ${status_text(status)}\n')
-	write_response(fd, method, res, s.config.server_name) or {
+	write_response(fd, method, res, s.config.server_name, s.config.write_timeout_ms) or {
 		eprintln('http: writing ${status} response failed: ${err}')
 	}
 	s.log_access(AccessEntry{
@@ -456,7 +494,7 @@ fn (s &Server) write_error(fd int, peer string, method string, target string, ve
 	})
 }
 
-fn write_response(fd int, method string, res Response, server_name string) ! {
+fn write_response(fd int, method string, res Response, server_name string, write_timeout_ms int) ! {
 	mut out := []u8{cap: 512}
 	out << 'HTTP/1.1 ${res.status} ${status_text(res.status)}\r\n'.bytes()
 	mut has_date := false
@@ -496,9 +534,10 @@ fn write_response(fd int, method string, res Response, server_name string) ! {
 		out << 'Content-Length: ${res.body.len}\r\n'.bytes()
 	}
 	out << 'Connection: close\r\n\r\n'.bytes()
-	send_all(fd, out)!
+	wsw := time.new_stopwatch()
+	send_all(fd, out, write_timeout_ms, wsw)!
 	if !no_body && res.body.len > 0 {
-		send_all(fd, res.body)!
+		send_all(fd, res.body, write_timeout_ms, wsw)!
 	}
 }
 

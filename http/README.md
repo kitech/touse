@@ -177,8 +177,15 @@ mut server := http.new_server(http.Config{
 | --- | --- | --- |
 | `max_header_size` | 16 KiB | `431` |
 | `max_body_size` | 8 MiB | `413` |
+| `read_header_timeout_ms` | `60000` | `408` |
+| `read_timeout_ms` | `60000` | `408` |
+| `write_timeout_ms` | `60000` | 关闭连接 |
 | `accept_timeout_ms` | `0`（纯阻塞） | 仅用于测试/快速退出 |
 
+- `read_header_timeout_ms`：从连接开始读到 header 完整的总时长。
+- `read_timeout_ms`：从连接开始读到 body 读完的总时长（Go `ReadTimeout` 语义）。
+- `write_timeout_ms`：从开始写响应到写完的总时长（Go `WriteTimeout` 语义）。
+- 三者设为 `0` 表示关闭。默认值对齐 nginx 的 `client_header_timeout` / `client_body_timeout` / `send_timeout`。
 - 任何 `Transfer-Encoding` 都返回 `501`（未实现 chunked）。
 - `Content-Length` 重复、非数字、负数 → `400`。
 - `Expect: 100-continue` 会先发送 `100 Continue` 再读 body；其他 `Expect` → `417`。

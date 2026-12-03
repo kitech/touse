@@ -58,6 +58,26 @@ fn fetch(port int, raw string) string {
 	return out.bytestr()
 }
 
+fn fetch_partial(port int, raw string, wait time.Duration) string {
+	mut conn := net.dial_tcp('127.0.0.1:${port}') or { panic('dial: ${err}') }
+	defer {
+		conn.close() or {}
+	}
+	conn.write_string(raw) or { panic('write: ${err}') }
+	time.sleep(wait)
+	conn.set_read_timeout(2 * time.second)
+	mut out := []u8{}
+	mut chunk := []u8{len: 4096}
+	for {
+		n := conn.read(mut chunk) or { break }
+		if n <= 0 {
+			break
+		}
+		out << chunk[..n]
+	}
+	return out.bytestr()
+}
+
 fn status_code(resp string) int {
 	line := resp.all_before('\r\n')
 	parts := line.split(' ')
@@ -363,4 +383,46 @@ fn test_sniff_content_type() {
 	assert sniff_content_type('  [1,2]'.bytes()) == 'application/json'
 	assert sniff_content_type('<h1>x</h1>'.bytes()) == 'text/html; charset=utf-8'
 	assert sniff_content_type('hello'.bytes()) == 'text/plain; charset=utf-8'
+}
+
+fn test_read_header_timeout() {
+	mut server := new_server(Config{
+		host:                   '127.0.0.1'
+		port:                   0
+		accept_timeout_ms:      20
+		read_header_timeout_ms: 100
+		read_timeout_ms:        0
+	})
+	server.get('/hello', hello_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch_partial(port, 'GET /hello HTTP/1.1\r\nHost: x\r\n', 400 * time.millisecond)
+	assert status_code(resp) == 408
+}
+
+fn test_read_body_timeout() {
+	mut server := new_server(Config{
+		host:              '127.0.0.1'
+		port:              0
+		accept_timeout_ms: 20
+		read_timeout_ms:   100
+	})
+	server.post('/echo', echo_handler)
+	server.listen()!
+	port := server.bound_port()!
+	server_thread := spawn server.run()
+	defer {
+		server.stop()
+		server_thread.wait() or {}
+	}
+
+	resp := fetch_partial(port, 'POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n',
+		400 * time.millisecond)
+	assert status_code(resp) == 408
 }

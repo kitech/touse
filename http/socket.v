@@ -1,6 +1,7 @@
 module http
 
 import net
+import time
 
 $if windows {
 	#include <winsock2.h>
@@ -87,22 +88,38 @@ fn set_reuse_addr(fd int) {
 	}
 }
 
-fn set_accept_timeout(fd int, ms int) {
-	if ms <= 0 {
-		return
-	}
+fn set_recv_timeout(fd int, ms int) {
+	v := if ms > 0 { ms } else { 0 }
 	$if windows {
-		value := u32(ms)
+		value := u32(v)
 		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&value), sizeof(value)) != 0 {
 			eprintln('http: setsockopt(SO_RCVTIMEO) failed (${net.error_code()})')
 		}
 	} $else {
 		tv := C.timeval{
-			tv_sec:  u64(ms / 1000)
-			tv_usec: u64((ms % 1000) * 1000)
+			tv_sec:  u64(v / 1000)
+			tv_usec: u64((v % 1000) * 1000)
 		}
 		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_RCVTIMEO, voidptr(&tv), sizeof(tv)) != 0 {
 			eprintln('http: setsockopt(SO_RCVTIMEO) failed (${net.error_code()})')
+		}
+	}
+}
+
+fn set_send_timeout(fd int, ms int) {
+	v := if ms > 0 { ms } else { 0 }
+	$if windows {
+		value := u32(v)
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDTIMEO, voidptr(&value), sizeof(value)) != 0 {
+			eprintln('http: setsockopt(SO_SNDTIMEO) failed (${net.error_code()})')
+		}
+	} $else {
+		tv := C.timeval{
+			tv_sec:  u64(v / 1000)
+			tv_usec: u64((v % 1000) * 1000)
+		}
+		if C.setsockopt(fd, C.SOL_SOCKET, C.SO_SNDTIMEO, voidptr(&tv), sizeof(tv)) != 0 {
+			eprintln('http: setsockopt(SO_SNDTIMEO) failed (${net.error_code()})')
 		}
 	}
 }
@@ -128,6 +145,9 @@ fn recv_some(fd int, mut buf []u8) int {
 	n := C.recv(fd, voidptr(buf.data), usize(buf.len), 0)
 	if n < 0 {
 		code := net.error_code()
+		if code in [net.error_ewouldblock, net.error_eagain] {
+			return -2
+		}
 		if code != net.error_eintr {
 			eprintln('http: recv() failed on fd ${fd} (${code})')
 		}
@@ -135,9 +155,16 @@ fn recv_some(fd int, mut buf []u8) int {
 	return n
 }
 
-fn send_all(fd int, data []u8) ! {
+fn send_all(fd int, data []u8, timeout_ms int, sw time.StopWatch) ! {
 	mut offset := 0
 	for offset < data.len {
+		if timeout_ms > 0 {
+			remaining := timeout_ms - int(sw.elapsed().milliseconds())
+			if remaining <= 0 {
+				return error('http: send() timed out')
+			}
+			set_send_timeout(fd, remaining)
+		}
 		n := C.send(fd, voidptr(&data[offset]), usize(data.len - offset), send_flags())
 		if n <= 0 {
 			return error('http: send() failed (${net.error_code()})')
