@@ -160,6 +160,32 @@ fn normalize_prefix(prefix string) string {
 	return p
 }
 
+fn validate_prefix(prefix string, owner string) ! {
+	for c in prefix {
+		if c < 32 || c == 127 {
+			return error('${owner}: prefix contains control characters')
+		}
+		if c == `?` || c == `#` || c == `\\` {
+			return error("${owner}: prefix contains \"?\", \"#\" or \"\\\"")
+		}
+	}
+	for seg in prefix.split('/') {
+		if seg == '..' {
+			return error('${owner}: prefix contains ".."')
+		}
+	}
+}
+
+fn (s &Server) has_prefix_route(prefix string) bool {
+	p := normalize_prefix(prefix)
+	for route in s.prefix_routes {
+		if route.prefix == p {
+			return true
+		}
+	}
+	return false
+}
+
 fn prefix_matches(prefix string, path string) bool {
 	if prefix == '/' {
 		return path.starts_with('/')

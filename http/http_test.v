@@ -502,6 +502,50 @@ fn test_wildcard_dual_stack() {
 	assert resp.ends_with('hello')
 }
 
+fn test_static_registration_errors() {
+	mut server := new_server(base_config())
+	mut msg := ''
+	server.static(StaticOptions{
+		dir: ''
+	}) or { msg = err.msg() }
+	assert msg == 'static: dir is empty'
+
+	f := static_fixture()
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	msg = ''
+	server.static(StaticOptions{
+		dir: os.join_path(f.root, 'index.html')
+	}) or { msg = err.msg() }
+	assert msg.starts_with('static: dir is not a directory:')
+
+	msg = ''
+	server.static(StaticOptions{
+		dir:    f.root
+		prefix: '/a/../b'
+	}) or { msg = err.msg() }
+	assert msg == 'static: prefix contains ".."'
+
+	msg = ''
+	server.static(StaticOptions{
+		dir:    f.root
+		prefix: '/a?b'
+	}) or { msg = err.msg() }
+	assert msg.starts_with('static: prefix contains')
+
+	server.static(StaticOptions{
+		prefix: '/static'
+		dir:    f.root
+	})!
+	msg = ''
+	server.static(StaticOptions{
+		prefix: '/static/'
+		dir:    f.root
+	}) or { msg = err.msg() }
+	assert msg == 'static: prefix already registered: /static'
+}
+
 fn test_static_serves_index_and_files() {
 	f := static_fixture()
 	defer {
@@ -511,7 +555,7 @@ fn test_static_serves_index_and_files() {
 	server.static(StaticOptions{
 		prefix: '/static'
 		dir:    f.root
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()
@@ -552,7 +596,7 @@ fn test_static_redirect_not_found_and_traversal() {
 	server.static(StaticOptions{
 		prefix: '/static'
 		dir:    f.root
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()
@@ -584,7 +628,7 @@ fn test_static_directory_403_by_default() {
 	server.static(StaticOptions{
 		prefix: '/static'
 		dir:    f.root
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()
@@ -607,7 +651,7 @@ fn test_static_directory_listing() {
 		prefix:  '/static'
 		dir:     f.root
 		listing: true
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()
@@ -631,7 +675,7 @@ fn test_static_range() {
 	server.static(StaticOptions{
 		prefix: '/static'
 		dir:    f.root
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()
@@ -668,7 +712,7 @@ fn test_static_conditional() {
 	server.static(StaticOptions{
 		prefix: '/static'
 		dir:    f.root
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	server_thread := spawn server.run()

@@ -78,9 +78,10 @@ server.static(StaticOptions{
 	dir:     './public'    // 本地目录
 	index:   'index.html'  // 目录索引
 	listing: false         // 默认 false：无 index 时 403
-})
+})!
 ```
 
+- `dir` 必须存在且是目录；`prefix` 不能包含 `..`、`?`、`#`、反斜杠或控制字符；同前缀重复注册返回错误。
 - 只处理 `GET` / `HEAD`，其他方法返回 `405`。
 - `GET /static/sub` → `301` 到 `/static/sub/`。
 - 设置 `Content-Type`、`Last-Modified`、`ETag`、`Accept-Ranges`。
@@ -114,8 +115,10 @@ mut server := http.new_server(http.Config{
 server.dav(http.DavOptions{
 	root:   './data'   // 本地目录
 	prefix: '/dav'     // URL 前缀
-})
+})!
 ```
+
+`root` 必须存在且是目录；`prefix` 规则与 `server.static` 相同；同前缀重复注册返回错误。
 
 也可以直接挂载：
 
@@ -130,7 +133,7 @@ server.mount('/dav', http.dav_handler(http.DavOptions{
 - 支持 `OPTIONS`、`GET`、`HEAD`、`PROPFIND`、`PROPPATCH`、`MKCOL`、`PUT`、`DELETE`、`COPY`、`MOVE`。
 - 所有 DAV 响应带 `Cache-Control: no-cache`。
 - 支持 dead properties，存储在挂载根的 `.touse-dav-props`；该路径对 DAV 客户端保留并隐藏。
-- 不实现 `LOCK` / `UNLOCK`；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。
+- 不实现 `LOCK` / `UNLOCK` 和 class 2；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。其余未实现的扩展见文末 TODO。
 - 默认无认证、无 TLS；可配置 `auth` 回调（见下文），但回调本身不提供 TLS，不要直接暴露到公网。
 
 ### 认证
@@ -156,7 +159,7 @@ server.dav(http.DavOptions{
 		// 回退到 Basic
 		return a.user == 'alice' && a.pass == 'secret'
 	}
-})
+})!
 ```
 
 `AuthOptions` 字段：
@@ -244,8 +247,11 @@ server.dav(http.DavOptions{
 
 ### URL 规范化
 
-- 已存在的集合不带尾斜杠（如 `/dav/sub`）→ `301`，`Location` 与 `Content-Location`
-  指向规范 URL（如 `/dav/sub/`），query 原样保留。
+- 已存在的集合不带尾斜杠（如 `/dav/sub`）：
+  - `GET` / `HEAD` → `301`，`Location` 与 `Content-Location` 指向规范 URL
+    （如 `/dav/sub/`），query 原样保留；
+  - 其他 DAV 方法直接按集合处理，成功时返回 2xx 并带
+    `Content-Location: /dav/sub/`（不含 query），避免客户端在 301 后丢失方法和请求体。
 - 已存在的非集合带尾斜杠（如 `/dav/index.txt/`）→ `404`，避免同一文件出现两个可访问 URL。
 - 不存在的目标不做重定向：`MKCOL /dav/new` 与 `/dav/new/` 都按现有逻辑创建集合。
 - `Destination` 同样先做百分号解码与规范化：
@@ -288,6 +294,33 @@ server.dav(http.DavOptions{
 - 拒绝 `DOCTYPE`、外部实体；限制元素深度、节点数和文本总量。
 - 请求 body 沿用全局 `max_body_size`（默认 8 MiB）；`Transfer-Encoding` 仍返回 `501`，没有流式 `PUT`。
 - 构建需要 libexpat 开发头文件；`import touse.http` 会链接 `-lexpat`。
+
+### 未实现的 DAV 扩展（TODO）
+
+当前只声明 `DAV: 1` 并实现 class 1 子集，以下 RFC 扩展尚未实现；依赖这些能力的客户端会降级或失败：
+
+- **RFC 4918 class 2 / class 3（锁定与完整 RFC 4918 兼容）**：`LOCK` / `UNLOCK`、`DAV: 2`、
+  `DAV: supportedlock`、`DAV: lockdiscovery`、`If` 头中的 lock token、`Timeout` /
+  `Lock-Token`；以及 class 3 要求的其余 RFC 4918 行为。
+- **RFC 3253（版本控制）**：`VERSION-CONTROL`、`CHECKOUT`、`CHECKIN`、`UNCHECKOUT`、
+  `MKWORKSPACE`、`UPDATE`、`LABEL`、`MERGE`、`REPORT`，以及 version-controlled
+  collection、`DAV: checked-in` / `DAV: checked-out` / `DAV: version-history` 等属性。
+- **RFC 3744（ACL）**：`ACL` 方法、`DAV: acl`、
+  `DAV: principal-collection-set`、`DAV: supported-privilege-set`、
+  `DAV: current-user-privilege-set`、`DAV: acl-principal-prop-set`。
+- **RFC 4331（配额）**：`DAV: quota-available-bytes`、`DAV: quota-used-bytes`。
+- **RFC 5323（搜索）**：`SEARCH` 方法、`DAV: search`、`DAV: basicsearch`、
+  `DAV: query-schema-discovery`。
+- **RFC 5842（绑定）**：`BIND` / `UNBIND` / `REBIND` 方法及 `DAV: bind` 合规类。
+- **RFC 6578（同步）**：`REPORT` + `DAV: sync-collection`、`DAV: sync-token`。
+- **RFC 3648（有序集合）**：`ORDERPATCH`、`Position` / `Ordering-Type` 头、
+  `DAV: ordering-type`、`ordered-collections` 合规类。
+- **RFC 4437（重定向引用）**：`MKREDIRECTREF` / `UPDATEREDIRECTREF`、
+  `Apply-To-Redirect-Ref` / `Redirect-Ref` 头、`DAV: redirectref` /
+  `DAV: reftarget` / `DAV: redirect-lifetime`。
+- **RFC 5397（当前用户主体）**：`DAV: current-user-principal` 属性（返回当前认证用户对应的主体 URL）。
+- **CalDAV / CardDAV（RFC 4791 / RFC 6352）**：日历/联系人集合与 `REPORT` 查询；
+  属于上层应用协议，不在通用 HTTP/DAV 计划内。
 
 ## Request
 

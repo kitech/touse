@@ -47,8 +47,21 @@ pub fn dav_handler(opts DavOptions) Handler {
 }
 
 // dav registers a prefix route that serves opts.root as WebDAV.
-pub fn (mut s Server) dav(opts DavOptions) {
-	s.mount(opts.prefix, dav_handler(opts))
+// It returns an error when root is missing, not a directory, or prefix is
+// invalid or already registered.
+pub fn (mut s Server) dav(opts DavOptions) ! {
+	if opts.root.trim_space() == '' {
+		return error('dav: root is empty')
+	}
+	if !os.is_dir(os.real_path(opts.root)) {
+		return error('dav: root is not a directory: ${opts.root}')
+	}
+	validate_prefix(opts.prefix, 'dav')!
+	prefix := normalize_prefix(opts.prefix)
+	if s.has_prefix_route(prefix) {
+		return error('dav: prefix already registered: ${prefix}')
+	}
+	s.mount(prefix, dav_handler(opts))
 }
 
 struct DavTarget {
@@ -83,7 +96,8 @@ fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
 			}
 		}
 	}
-	if dav_canonical_redirect(opts, mut req, mut res) {
+	stop, canonical := dav_canonical_redirect(opts, mut req, mut res)
+	if stop {
 		return
 	}
 	match req.method {
@@ -97,6 +111,9 @@ fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
 		'COPY' { dav_copy(opts, mut req, mut res) }
 		'MOVE' { dav_move(opts, mut req, mut res) }
 		else { dav_method_not_allowed(mut res) }
+	}
+	if canonical != '' && res.status >= 200 && res.status < 300 {
+		res.header('Content-Location', canonical)
 	}
 }
 
@@ -291,39 +308,43 @@ fn dav_href(prefix string, rel string, is_dir bool) string {
 	return out
 }
 
-fn dav_canonical_redirect(opts DavOptions, mut req Request, mut res Response) bool {
+fn dav_canonical_redirect(opts DavOptions, mut req Request, mut res Response) (bool, string) {
 	if req.path == '*' {
-		return false
+		return false, ''
 	}
-	root := dav_root(opts) or { return false }
-	t := dav_target_at(root, opts.prefix, req.path) or { return false }
+	root := dav_root(opts) or { return false, '' }
+	t := dav_target_at(root, opts.prefix, req.path) or { return false, '' }
 	if !dav_rel_path_is_plain(root, t.rel) {
-		return false
+		return false, ''
 	}
 	if !os.exists(t.fs) || os.is_link(t.fs) {
-		return false
+		return false, ''
 	}
 	real := os.real_path(t.fs)
 	if !path_within(root, real) {
-		return false
+		return false, ''
 	}
 	if os.is_dir(real) {
 		if req.path.ends_with('/') {
-			return false
+			return false, ''
 		}
-		mut loc := dav_href(opts.prefix, t.rel, true)
-		if req.query_string != '' {
-			loc += '?' + req.query_string
+		loc := dav_href(opts.prefix, t.rel, true)
+		if req.method == 'GET' || req.method == 'HEAD' {
+			mut target := loc
+			if req.query_string != '' {
+				target += '?' + req.query_string
+			}
+			res.redirect_with_status(target, 301)
+			res.header('Content-Location', target)
+			return true, ''
 		}
-		res.redirect_with_status(loc, 301)
-		res.header('Content-Location', loc)
-		return true
+		return false, loc
 	}
 	if req.path.ends_with('/') {
 		dav_error(mut res, 404, '')
-		return true
+		return true, ''
 	}
-	return false
+	return false, ''
 }
 
 fn dav_display_name(rel string) string {

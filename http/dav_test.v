@@ -103,13 +103,57 @@ fn dav_leftovers(root string) []string {
 	return out
 }
 
+fn test_dav_registration_errors() {
+	mut server := new_server(dav_base_config())
+	mut msg := ''
+	server.dav(DavOptions{
+		root: ''
+	}) or { msg = err.msg() }
+	assert msg == 'dav: root is empty'
+
+	f := dav_fixture('register')
+	defer {
+		os.rmdir_all(f.base) or {}
+	}
+	msg = ''
+	server.dav(DavOptions{
+		root: os.join_path(f.root, 'index.txt')
+	}) or { msg = err.msg() }
+	assert msg.starts_with('dav: root is not a directory:')
+
+	msg = ''
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/a/../b'
+	}) or { msg = err.msg() }
+	assert msg == 'dav: prefix contains ".."'
+
+	msg = ''
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/a?b'
+	}) or { msg = err.msg() }
+	assert msg.starts_with('dav: prefix contains')
+
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})!
+	msg = ''
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav/'
+	}) or { msg = err.msg() }
+	assert msg == 'dav: prefix already registered: /dav'
+}
+
 fn test_dav_options_and_unsupported() {
 	f := dav_fixture('options')
 	mut server := new_server(dav_base_config())
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -142,7 +186,7 @@ fn test_dav_propfind() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -208,7 +252,7 @@ fn test_dav_canonical_paths() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -218,9 +262,9 @@ fn test_dav_canonical_paths() {
 	}
 
 	dir := dav_req(port, 'PROPFIND', '/dav/sub', ['Depth: 0'], '')
-	assert dav_status(dir) == 301
-	assert dav_header(dir, 'Location') == '/dav/sub/'
+	assert dav_status(dir) == 207
 	assert dav_header(dir, 'Content-Location') == '/dav/sub/'
+	assert dav_header(dir, 'Location') == ''
 
 	query := dav_req(port, 'GET', '/dav/sub?x=1&y=2', [], '')
 	assert dav_status(query) == 301
@@ -235,8 +279,9 @@ fn test_dav_canonical_paths() {
 	assert dav_header(duplicate, 'Location') == '/dav/sub/'
 
 	root := dav_req(port, 'PROPFIND', '/dav', ['Depth: 0'], '')
-	assert dav_status(root) == 301
-	assert dav_header(root, 'Location') == '/dav/'
+	assert dav_status(root) == 207
+	assert dav_header(root, 'Content-Location') == '/dav/'
+	assert dav_header(root, 'Location') == ''
 
 	file_slash := dav_req(port, 'GET', '/dav/index.txt/', [], '')
 	assert dav_status(file_slash) == 404
@@ -254,7 +299,7 @@ fn test_dav_put_get_head() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -332,7 +377,7 @@ fn test_dav_mkcol_delete() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -381,7 +426,7 @@ fn test_dav_copy() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -466,7 +511,7 @@ fn test_dav_move() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -521,7 +566,7 @@ fn test_dav_symlink_refused() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -590,7 +635,7 @@ fn test_dav_auth() {
 			}
 			return false
 		}
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -644,15 +689,16 @@ fn test_dav_auth() {
 		dav_basic_header('alice', 's:cret'),
 		'Depth: 0',
 	], '')
-	assert dav_status(no_slash) == 301
-	assert dav_header(no_slash, 'Location') == '/dav/sub/'
+	assert dav_status(no_slash) == 207
 	assert dav_header(no_slash, 'Content-Location') == '/dav/sub/'
+	assert dav_header(no_slash, 'Location') == ''
 
 	root_path := dav_req(port, 'OPTIONS', '/dav/', [], '')
 	assert dav_status(root_path) == 200
 	root_no_slash := dav_req(port, 'OPTIONS', '/dav', [], '')
-	assert dav_status(root_no_slash) == 301
-	assert dav_header(root_no_slash, 'Location') == '/dav/'
+	assert dav_status(root_no_slash) == 200
+	assert dav_header(root_no_slash, 'Content-Location') == '/dav/'
+	assert dav_header(root_no_slash, 'Location') == ''
 
 	cookie := dav_req(port, 'OPTIONS', '/dav/cookie.txt', ['Cookie: sid=abc'], '')
 	assert dav_status(cookie) == 200
@@ -700,7 +746,7 @@ fn test_dav_auth_headers() {
 				&& a.headers['authorization'].starts_with('Basic ')
 				&& a.headers['content-length'] == '0'
 		}
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -731,7 +777,7 @@ fn test_dav_auth_proxy_headers() {
 			return a.path == '/dav' && a.via_proxy && a.ip == '127.0.0.1' && a.port > 0
 				&& a.port < 65536
 		}
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -768,7 +814,7 @@ fn test_dav_auth_realm_escaping() {
 		auth:   fn (a AuthOptions) bool {
 			return false
 		}
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -798,7 +844,7 @@ fn test_dav_proppatch_dead_props() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -880,7 +926,7 @@ fn test_dav_props_copy_move_delete() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -947,7 +993,7 @@ fn test_dav_destination_rules() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -1021,7 +1067,7 @@ fn test_dav_destination_auth() {
 			}
 			return false
 		}
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -1046,7 +1092,7 @@ fn test_dav_parent_symlink_refused() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -1081,7 +1127,7 @@ fn test_dav_conditions_get_delete_copy_move() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()
@@ -1143,7 +1189,7 @@ fn test_dav_etag_inode() {
 	server.dav(DavOptions{
 		root:   f.root
 		prefix: '/dav'
-	})
+	})!
 	server.listen()!
 	port := server.bound_port()!
 	worker := spawn server.run()

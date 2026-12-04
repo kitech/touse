@@ -30,8 +30,21 @@ pub fn static_handler(opts StaticOptions) Handler {
 }
 
 // static registers a prefix route that serves opts.dir under opts.prefix.
-pub fn (mut s Server) static(opts StaticOptions) {
-	s.mount(opts.prefix, static_handler(opts))
+// It returns an error when dir is missing, not a directory, or prefix is
+// invalid or already registered.
+pub fn (mut s Server) static(opts StaticOptions) ! {
+	if opts.dir.trim_space() == '' {
+		return error('static: dir is empty')
+	}
+	if !os.is_dir(os.real_path(opts.dir)) {
+		return error('static: dir is not a directory: ${opts.dir}')
+	}
+	validate_prefix(opts.prefix, 'static')!
+	prefix := normalize_prefix(opts.prefix)
+	if s.has_prefix_route(prefix) {
+		return error('static: prefix already registered: ${prefix}')
+	}
+	s.mount(prefix, static_handler(opts))
 }
 
 fn serve_static(opts StaticOptions, mut req Request, mut res Response) {
