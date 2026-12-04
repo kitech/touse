@@ -1,0 +1,236 @@
+#!/usr/bin/env -S v run
+
+import os
+import time
+import touse.http.haddy
+
+const usage = 'haddy - Caddy-inspired multi-site HTTP launcher
+
+Usage:
+  haddy [options] [config]
+
+Arguments:
+  config                 Haddyfile or .json config (default: ./Haddyfile, ./haddy.json)
+
+Options:
+  -c, --config <path>    Config file to load
+  -l, --listen <addr>    Override the first site listen address (host:port)
+  -a, --admin <addr>     Admin API listen address, or "off" to disable
+  -t, --token <token>    Admin API token (Bearer or X-Admin-Token)
+  -r, --root <dir>       Serve <dir> with the built-in default config
+  -h, --help             Show this help
+
+Values may be given as "--config path", "--config=path", "-c path" or "-c=path".
+Without a config file haddy starts one site on 127.0.0.1:8080 that answers
+"haddy\\n", or serves --root when it is given. The admin API defaults to
+127.0.0.1:2019.'
+
+// CliOptions is the parsed command line.
+struct CliOptions {
+mut:
+	config_path string
+	listen      string
+	admin       string
+	token       string
+	root        string
+}
+
+fn main() {
+	opts := parse_args(os.args[1..]) or { fail(err.msg()) }
+
+	mut config_path := opts.config_path
+	if config_path == '' {
+		if os.exists('Haddyfile') {
+			config_path = 'Haddyfile'
+		} else if os.exists('haddy.json') {
+			config_path = 'haddy.json'
+		}
+	}
+
+	mut cfg := if config_path != '' {
+		haddy.load_config(config_path) or { fail('${config_path}: ${err}') }
+	} else {
+		default_config(opts.listen, opts.admin, opts.token, opts.root)
+	}
+
+	if opts.listen != '' {
+		if cfg.sites.len == 0 {
+			fail('--listen needs at least one site in the config')
+		}
+		cfg.sites[0].listen = opts.listen
+	}
+	if opts.admin != '' {
+		if opts.admin.to_lower() == 'off' {
+			cfg.admin.enabled = false
+		} else {
+			cfg.admin.enabled = true
+			cfg.admin.listen = opts.admin
+		}
+	}
+	if opts.token != '' {
+		cfg.admin.token = opts.token
+	}
+
+	cfg.prepare() or { fail(err.msg()) }
+	mut launcher := haddy.new_launcher(cfg, config_path)
+	launcher.start() or { fail(err.msg()) }
+	for key in launcher.listens() {
+		port := launcher.port(key) or { 0 }
+		println('haddy: listen ${key} -> port ${port}')
+	}
+	if cfg.admin.enabled {
+		println('haddy: admin http://${cfg.admin.listen}')
+	}
+	println('haddy: ready (Ctrl+C to stop)')
+	for {
+		time.sleep(1 * time.second)
+	}
+}
+
+fn parse_args(args []string) !CliOptions {
+	mut opts := CliOptions{}
+	mut i := 0
+	mut only_positional := false
+	for i < args.len {
+		arg := args[i]
+		if only_positional {
+			if opts.config_path != '' {
+				return error('unexpected extra argument "${arg}"')
+			}
+			opts.config_path = arg
+			i++
+			continue
+		}
+		if arg == '--' {
+			only_positional = true
+			i++
+			continue
+		}
+		if arg == 'help' {
+			println(usage)
+			exit(0)
+		}
+		if !arg.starts_with('-') || arg == '-' {
+			if opts.config_path != '' {
+				return error('unexpected extra argument "${arg}"')
+			}
+			opts.config_path = arg
+			i++
+			continue
+		}
+		name, inline_value, has_value := split_option(arg)
+		if name == '-h' || name == '--help' {
+			if has_value {
+				return error('option "${name}" does not take a value')
+			}
+			println(usage)
+			exit(0)
+		}
+		if name !in ['-c', '--config', '-l', '--listen', '-a', '--admin', '-t', '--token', '-r',
+			'--root'] {
+			return error('unknown option "${name}" (try --help)')
+		}
+		mut value := inline_value
+		if !has_value {
+			if i + 1 >= args.len {
+				return error('option "${name}" needs a value')
+			}
+			i++
+			value = args[i]
+		}
+		if value == '' {
+			return error('option "${name}" needs a non-empty value')
+		}
+		match name {
+			'-c', '--config' {
+				opts.config_path = value
+			}
+			'-l', '--listen' {
+				opts.listen = value
+			}
+			'-a', '--admin' {
+				opts.admin = value
+			}
+			'-t', '--token' {
+				opts.token = value
+			}
+			'-r', '--root' {
+				opts.root = value
+			}
+			else {}
+		}
+		i++
+	}
+	return opts
+}
+
+// split_option separates an option name from an inline value. Long options use
+// "--name=value"; short options accept "-c value", "-c=value" and "-cvalue".
+fn split_option(arg string) (string, string, bool) {
+	if arg.starts_with('--') {
+		eq := arg.index_u8(`=`)
+		if eq > 2 {
+			return arg[..eq], arg[eq + 1..], true
+		}
+		return arg, '', false
+	}
+	if arg.len >= 2 {
+		name := arg[..2]
+		rest := arg[2..]
+		if rest.starts_with('=') {
+			return name, rest[1..], true
+		}
+		if rest != '' {
+			return name, rest, true
+		}
+		return name, '', false
+	}
+	return arg, '', false
+}
+
+fn default_config(listen string, admin string, token string, root string) haddy.Config {
+	addr := if listen != '' { listen } else { '127.0.0.1:8080' }
+	handler := if root != '' {
+		haddy.HandlerConfig{
+			kind:    'static'
+			root:    root
+			listing: true
+		}
+	} else {
+		haddy.HandlerConfig{
+			kind: 'respond'
+			body: 'haddy\n'
+		}
+	}
+	mut cfg := haddy.Config{
+		sites: [
+			haddy.Site{
+				listen: addr
+				routes: [
+					haddy.Route{
+						match:   haddy.Match{
+							path: '/*'
+						}
+						handler: handler
+					},
+				]
+			},
+		]
+	}
+	if admin != '' {
+		if admin.to_lower() == 'off' {
+			cfg.admin.enabled = false
+		} else {
+			cfg.admin.listen = admin
+		}
+	}
+	if token != '' {
+		cfg.admin.token = token
+	}
+	return cfg
+}
+
+fn fail(msg string) {
+	eprintln('haddy: ${msg}')
+	exit(1)
+}
