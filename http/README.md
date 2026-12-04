@@ -9,6 +9,7 @@
   不依赖 `net.http`。
 - `on_accept` 钩子可替换：默认每连接一个线程，也可以 inline 或接自己的线程池。
 - 默认输出 nginx combined 风格的 access log，可用 `access_log` / `on_access_log` 控制。
+- 内置 WebDAV class 1 读侧子集（`server.dav(...)`），XML 由系统 expat 解析，需要链接 `-lexpat`。
 
 ## 快速开始
 
@@ -100,6 +101,67 @@ server.mount('/assets', static_handler(StaticOptions{
 	prefix: '/assets'
 }))
 ```
+
+## WebDAV
+
+`server.dav()` 在挂载前缀下提供 **WebDAV class 1 读侧子集**，后端是本地目录：
+
+```v
+mut server := http.new_server(http.Config{
+	host: '127.0.0.1'
+	port: 8080
+})
+server.dav(http.DavOptions{
+	root:   './data'   // 本地目录
+	prefix: '/dav'     // URL 前缀
+})
+```
+
+也可以直接挂载：
+
+```v
+server.mount('/dav', http.dav_handler(http.DavOptions{
+	root:   './data'
+	prefix: '/dav'
+}))
+```
+
+- `OPTIONS` 返回 `DAV: 1`、`Allow`、`MS-Author-Via: DAV`。
+- 支持 `OPTIONS`、`GET`、`HEAD`、`PROPFIND`、`MKCOL`、`PUT`、`DELETE`、`COPY`、`MOVE`。
+- `PROPPATCH` 返回 `405`，且不出现在 `Allow` 中；`LOCK` / `UNLOCK` 同样 `405`。
+- 不保存 dead properties，也不实现锁；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。
+- 无认证、无 TLS，不要直接暴露到公网。
+
+### PROPFIND
+
+- 仅接受 `Depth: 0` / `Depth: 1`；缺省或 `infinity` → `403` + `<D:propfind-finite-depth/>`；其他值 → `400`。
+- 空 body 等价 `allprop`；`prop` / `allprop` / `propname` 三选一，缺失或重复 → `400`。
+- 内置 live 属性：`resourcetype`、`displayname`、`getcontentlength`（仅文件）、`getcontenttype`、
+  `getlastmodified`、`getetag`、`creationdate`。
+- 未知属性放入 `404 Not Found` 的 `propstat`；`propname` 只返回空元素名。
+- `Depth: 1` 的子项按名称排序；符号链接或越界子项在 `207` 中单独返回 `403`。
+
+### 写入与移动
+
+- `PUT`：同目录临时文件 + 原子 `rename`；新建 `201`，覆盖 `204`；带 `Content-Range` → `400`；
+  目标是目录 → `405`；父目录不存在 → `409`。
+- `MKCOL`：带 body → `415`；已存在 → `405`；父目录不存在 → `409`；成功 `201`。
+- `DELETE`：集合 `Depth` 非 `infinity` → `400`；删除成功 `204`；删除挂载根本身 → `403`。
+- `COPY` / `MOVE`：
+  - 缺失 `Destination` → `400`；跨 host / 跨挂载前缀 → `502`；源与目标相同 → `403`。
+  - 目标在源内或源在目标内 → `409`。
+  - `Overwrite` 缺省为 `T`；`F` 且目标存在 → `412`。
+  - 覆盖时先删除目标；新建 `201`，覆盖 `204`；部分失败返回 `207`。
+  - 集合 `COPY` 缺省 `Depth: infinity`，也接受 `0`；集合 `MOVE` 只接受 `infinity` / 缺省，`0` → `400`。
+  - `MOVE` 优先 `rename`，失败再递归复制并删源。
+- 写操作（`PUT` / `DELETE` / `COPY` / `MOVE` 的源或目标）遇到符号链接 → `403`。
+
+### XML 与限制
+
+- XML 由系统 **expat** 解析（`xml/expat/` 子包，`#flag -lexpat`），不手写解析器。
+- 拒绝 `DOCTYPE`、外部实体；限制元素深度、节点数和文本总量。
+- 请求 body 沿用全局 `max_body_size`（默认 8 MiB）；`Transfer-Encoding` 仍返回 `501`，没有流式 `PUT`。
+- 构建需要 libexpat 开发头文件；`import touse.http` 会链接 `-lexpat`。
 
 ## Request
 
@@ -252,6 +314,9 @@ v test ./http
 v -o /tmp/touse_http_example http/example
 ```
 
+WebDAV 需要系统 libexpat 开发包（如 Debian/Ubuntu 的 `libexpat1-dev`）；没有 expat 时
+`touse.http` 无法链接。`xml/expat/` 中的 `#flag -lexpat` 会作用于最终程序。
+
 ## 目录
 
 ```text
@@ -262,6 +327,9 @@ http/
 ├── socket.v               # 跨平台 C socket 封装
 ├── server.v               # Server / 路由 / accept 循环 / on_accept
 ├── static.v               # 静态文件 / 目录列表 / Range / 条件请求
+├── dav.v                  # WebDAV 方法 / 路由 / COPY / MOVE
+├── dav_xml.v              # PROPFIND 解析与 multistatus 输出
+├── dav_test.v             # WebDAV 测试
 ├── http_test.v            # 测试
 ├── example/main.v         # 示例
 └── thirdparty/picohttpparser/
@@ -270,10 +338,20 @@ http/
     └── README.md          # 上游 README
 ```
 
+WebDAV 的 XML 绑定在独立子包：
+
+```text
+xml/expat/
+└── expat.v                # expat FFI 绑定与命名空间 DOM
+```
+
 ## 第三方
 
 `thirdparty/picohttpparser/` 来自 picohttpparser（Kazuho Oku 等，MIT / Perl 双许可），
 `picohttpparser.c` 与 `picohttpparser.h` 为原样复制，未修改。
+
+WebDAV 的 XML 解析使用系统 **expat**（MIT 许可）。本仓库只包含 FFI 绑定
+`xml/expat/expat.v`，不 vendored expat 源码。
 
 ## 说明
 
