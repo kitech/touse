@@ -147,8 +147,9 @@ server.dav(http.DavOptions{
 		if a.via_proxy && a.ip == '127.0.0.1' && a.cookie.contains('sid=valid') {
 			return true
 		}
-		// 签名 URL（query 保持原始编码）
-		if a.path.starts_with('/dav/shared/') && a.query.contains('sig=valid') {
+		// 签名 URL（query 保持原始编码；集合根不含尾斜杠）
+		if (a.path == '/dav/shared' || a.path.starts_with('/dav/shared/'))
+			&& a.query.contains('sig=valid') {
 			return true
 		}
 		// 回退到 Basic
@@ -163,7 +164,7 @@ server.dav(http.DavOptions{
 |---|---|---|
 | `user` | `string` | Basic 用户名；无凭据、非 Basic、解析失败时为空 |
 | `pass` | `string` | Basic 密码；按第一个 `:` 切分，密码可含 `:`；无凭据时为空 |
-| `path` | `string` | 百分号解码并规范化后的路径，不含 query，保留前导/末尾 `/` |
+| `path` | `string` | 百分号解码并规范化后的路径，不含 query；保留前导 `/`，去掉末尾 `/`（挂载根为 `/`） |
 | `query` | `string` | `?` 之后的原始内容，不含 `?`，不做百分号解码 |
 | `ip` | `string` | 直连对端 IP，不含端口 |
 | `port` | `int` | 直连对端端口；解析失败为 `0` |
@@ -171,6 +172,10 @@ server.dav(http.DavOptions{
 | `via_proxy` | `bool` | 带代理相关请求头时为 `true` |
 | `ua` | `string` | 原始 `User-Agent` 头；没有时为空 |
 | `ref` | `string` | 原始 `Referer` 头；没有时为空 |
+| `headers` | `map[string]string` | 全部请求头快照；键小写，值已 `trim`，同名头按 `, ` 合并；含 `authorization` / `cookie` |
+
+`headers` 是副本，回调中修改它不会影响本次 DAV 处理；因为包含 `Authorization` / `Cookie`，
+不要把整个 map 原样写入日志。
 
 行为：
 
@@ -181,14 +186,18 @@ server.dav(http.DavOptions{
 - `realm` 默认 `DAV`；响应头中的 `"` 和 `\` 会转义。
 - 不内置用户库、限速、审计或 `basic_challenge` 开关。
 
-`path` 与 DAV handler 使用同一套规范化规则，避免 `.`、重复 `/` 绕过允许/拒绝规则：
+`path` 与 DAV handler 使用同一套规范化规则，避免 `.`、重复 `/` 和尾斜杠差异绕过允许/拒绝规则：
 
 | 请求路径 | `AuthOptions.path` |
 |---|---|
 | `/dav/a%20b.txt` | `/dav/a b.txt` |
-| `/dav/./sub/` | `/dav/sub/` |
+| `/dav/./sub/` | `/dav/sub` |
 | `/dav//x` | `/dav/x` |
+| `/dav/` | `/dav` |
 | `/dav/../secret` | 无法规范化，随后 DAV 返回 `403` |
+
+集合的 `/dav/sub` 与 `/dav/sub/` 指向同一资源，因此回调只看到 `/dav/sub`；根挂载 `/` 仍为 `/`。
+需要区分文件与集合时请使用 `PROPFIND` 结果，不要依赖尾斜杠。
 
 `via_proxy` 只检查以下请求头是否存在且非空：`Via`、`Forwarded`、`X-Forwarded-For`、
 `X-Forwarded-Proto`、`X-Real-IP`。
@@ -202,31 +211,47 @@ server.dav(http.DavOptions{
 
 ### PROPFIND
 
-- 仅接受 `Depth: 0` / `Depth: 1`；缺省或 `infinity` → `403` + `<D:propfind-finite-depth/>`；其他值 → `400`。
+- 缺省 `Depth` 按 `Depth: 1` 处理；仅接受 `0` / `1`；显式 `infinity` → `403` +
+  `<D:propfind-finite-depth/>`；其他值 → `400`。
+- RFC 4918 §9.1 要求缺省等同 `infinity`；本实现对 class 1 客户端默认按 `1`，兼容不发送 `Depth` 的客户端。
 - 空 body 等价 `allprop`；`prop` / `allprop` / `propname` 三选一，缺失或重复 → `400`。
 - 内置 live 属性：`resourcetype`、`displayname`、`getcontentlength`（仅文件）、`getcontenttype`、
   `getlastmodified`、`getetag`、`creationdate`。
 - 未知属性放入 `404 Not Found` 的 `propstat`；`propname` 只返回空元素名。
 - `Depth: 1` 的子项按名称排序；符号链接或越界子项在 `207` 中单独返回 `403`。
 
+### URL 规范化
+
+- 已存在的集合不带尾斜杠（如 `/dav/sub`）→ `301`，`Location` 与 `Content-Location`
+  指向规范 URL（如 `/dav/sub/`），query 原样保留。
+- 已存在的非集合带尾斜杠（如 `/dav/index.txt/`）→ `404`，避免同一文件出现两个可访问 URL。
+- 不存在的目标不做重定向：`MKCOL /dav/new` 与 `/dav/new/` 都按现有逻辑创建集合；
+  `Destination` 仍按去尾斜杠后的路径解析。
+- 规范化在认证之后执行；`AuthOptions.path` 始终不含尾斜杠（挂载根为 `/`）。
+
 ### 写入与移动
 
 - `PUT`：同目录临时文件 + 原子 `rename`；新建 `201`，覆盖 `204`；带 `Content-Range` → `400`；
   目标是目录 → `405`；父目录不存在 → `409`。
+- `PUT` 条件请求：`If-Match` 使用强比较（`W/` 弱标签不匹配），`If-None-Match` 使用弱比较；
+  `If-None-Match: *` 表示仅新建；条件不满足 → `412`，且内容与版本保持不变。
 - `MKCOL`：带 body → `415`；已存在 → `405`；父目录不存在 → `409`；成功 `201`。
 - `DELETE`：集合 `Depth` 非 `infinity` → `400`；删除成功 `204`；删除挂载根本身 → `403`。
 - `COPY` / `MOVE`：
   - 缺失 `Destination` → `400`；跨 host / 跨挂载前缀 → `502`；源与目标相同 → `403`。
   - 目标在源内或源在目标内 → `409`。
   - `Overwrite` 缺省为 `T`；`F` 且目标存在 → `412`。
-  - 覆盖时先删除目标；新建 `201`，覆盖 `204`；部分失败返回 `207`。
+  - 覆盖先写入 `<目标>.davtmp-<nano>`；目标已存在时先 `rename` 到 `<目标>.davbak-<nano>`，
+    替换成功后再删除备份；失败时回滚，旧目标不会提前丢失。
+  - 新建 `201`，覆盖 `204`；部分失败返回 `207`，目标保持原样，不残留临时/备份文件。
   - 集合 `COPY` 缺省 `Depth: infinity`，也接受 `0`；集合 `MOVE` 只接受 `infinity` / 缺省，`0` → `400`。
-  - `MOVE` 优先 `rename`，失败再递归复制并删源。
+  - `MOVE` 优先 `rename` 到临时位置，失败再递归复制并删源。
 - 写操作（`PUT` / `DELETE` / `COPY` / `MOVE` 的源或目标）遇到符号链接 → `403`。
 
 ### XML 与限制
 
 - XML 由系统 **expat** 解析（`xml/expat/` 子包，`#flag -lexpat`），不手写解析器。
+- 响应 XML（`multistatus` 与 `<D:error>`）按 2 空格缩进、逐元素换行，响应体末尾带 `\n`。
 - 拒绝 `DOCTYPE`、外部实体；限制元素深度、节点数和文本总量。
 - 请求 body 沿用全局 `max_body_size`（默认 8 MiB）；`Transfer-Encoding` 仍返回 `501`，没有流式 `PUT`。
 - 构建需要 libexpat 开发头文件；`import touse.http` 会链接 `-lexpat`。

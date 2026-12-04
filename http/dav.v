@@ -22,6 +22,9 @@ pub:
 	via_proxy bool   // true when a proxy-related request header is present
 	ua        string // raw User-Agent header
 	ref       string // raw Referer header
+	// headers is a snapshot of all request headers: lowercase names, trimmed
+	// values, duplicate names joined with ', '.
+	headers map[string]string
 }
 
 // DavAuthHook authorizes one WebDAV request. Returning false sends 401.
@@ -70,6 +73,9 @@ fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
 			return
 		}
 	}
+	if dav_canonical_redirect(opts, mut req, mut res) {
+		return
+	}
 	match req.method {
 		'OPTIONS' { dav_options(mut res) }
 		'PROPFIND' { dav_propfind(opts, mut req, mut res) }
@@ -97,6 +103,7 @@ fn dav_auth_options(req &Request) AuthOptions {
 		via_proxy: dav_via_proxy(req)
 		ua:        req.header('user-agent') or { '' }
 		ref:       req.header('referer') or { '' }
+		headers:   req.headers.clone()
 	}
 }
 
@@ -106,11 +113,7 @@ fn dav_auth_path(raw string) string {
 	}
 	decoded := url_decode_path(raw) or { return raw }
 	cleaned := clean_url_path(decoded) or { return decoded }
-	mut out := if cleaned == '' { '/' } else { '/' + cleaned }
-	if decoded.ends_with('/') && !out.ends_with('/') {
-		out += '/'
-	}
-	return out
+	return if cleaned == '' { '/' } else { '/' + cleaned }
 }
 
 fn dav_basic_credentials(req &Request) (string, string) {
@@ -203,11 +206,11 @@ fn dav_method_not_allowed(mut res Response) {
 fn dav_error(mut res Response, status int, condition string) {
 	res.set_status(status)
 	res.header('Content-Type', 'application/xml; charset=utf-8')
-	mut body := '<?xml version="1.0" encoding="utf-8"?><D:error xmlns:D="DAV:">'
+	mut body := '<?xml version="1.0" encoding="utf-8"?>\n<D:error xmlns:D="DAV:">'
 	if condition != '' {
-		body += '<D:${condition}/>'
+		body += '\n  <D:${condition}/>'
 	}
-	body += '</D:error>'
+	body += '\n</D:error>\n'
 	res.body = body.bytes()
 }
 
@@ -254,6 +257,38 @@ fn dav_href(prefix string, rel string, is_dir bool) string {
 		out += '/'
 	}
 	return out
+}
+
+fn dav_canonical_redirect(opts DavOptions, mut req Request, mut res Response) bool {
+	if req.path == '*' {
+		return false
+	}
+	root := dav_root(opts) or { return false }
+	t := dav_target_at(root, opts.prefix, req.path) or { return false }
+	if !os.exists(t.fs) || os.is_link(t.fs) {
+		return false
+	}
+	real := os.real_path(t.fs)
+	if !path_within(root, real) {
+		return false
+	}
+	if os.is_dir(real) {
+		if req.path.ends_with('/') {
+			return false
+		}
+		mut loc := dav_href(opts.prefix, t.rel, true)
+		if req.query_string != '' {
+			loc += '?' + req.query_string
+		}
+		res.redirect_with_status(loc, 301)
+		res.header('Content-Location', loc)
+		return true
+	}
+	if req.path.ends_with('/') {
+		dav_error(mut res, 404, '')
+		return true
+	}
+	return false
 }
 
 fn dav_display_name(rel string) string {
@@ -338,8 +373,11 @@ fn dav_propfind(opts DavOptions, mut req Request, mut res Response) {
 		dav_error(mut res, 403, '')
 		return
 	}
-	depth := dav_depth(req)
-	if depth == '' || depth == 'infinity' {
+	mut depth := dav_depth(req)
+	if depth == '' {
+		depth = '1'
+	}
+	if depth == 'infinity' {
 		dav_error(mut res, 403, 'propfind-finite-depth')
 		return
 	}
@@ -438,6 +476,83 @@ fn dav_mkcol(opts DavOptions, mut req Request, mut res Response) {
 	res.set_status(201)
 }
 
+fn dav_etag_weak(tag string) string {
+	return if tag.starts_with('W/') { tag[2..] } else { tag }
+}
+
+fn dav_etag_parts(list string) []string {
+	mut out := []string{}
+	mut start := 0
+	mut quoted := false
+	for i, c in list {
+		if c == `"` {
+			quoted = !quoted
+			continue
+		}
+		if c == `,` && !quoted {
+			part := list[start..i].trim_space()
+			if part != '' {
+				out << part
+			}
+			start = i + 1
+		}
+	}
+	part := list[start..].trim_space()
+	if part != '' {
+		out << part
+	}
+	return out
+}
+
+fn dav_etag_match_strong(list string, etag string) bool {
+	if etag == '' {
+		return false
+	}
+	for part in dav_etag_parts(list) {
+		if !part.starts_with('W/') && part == etag {
+			return true
+		}
+	}
+	return false
+}
+
+fn dav_etag_match_weak(list string, etag string) bool {
+	if etag == '' {
+		return false
+	}
+	want := dav_etag_weak(etag)
+	for part in dav_etag_parts(list) {
+		if dav_etag_weak(part) == want {
+			return true
+		}
+	}
+	return false
+}
+
+fn dav_put_precondition_failed(req &Request, etag string) bool {
+	if_match := (req.header('if-match') or { '' }).trim_space()
+	if if_match != '' {
+		if if_match == '*' {
+			if etag == '' {
+				return true
+			}
+		} else if !dav_etag_match_strong(if_match, etag) {
+			return true
+		}
+	}
+	if_none_match := (req.header('if-none-match') or { '' }).trim_space()
+	if if_none_match != '' {
+		if if_none_match == '*' {
+			if etag != '' {
+				return true
+			}
+		} else if dav_etag_match_weak(if_none_match, etag) {
+			return true
+		}
+	}
+	return false
+}
+
 fn dav_put(opts DavOptions, mut req Request, mut res Response) {
 	if (req.header('content-range') or { '' }) != '' {
 		dav_error(mut res, 400, '')
@@ -457,6 +572,7 @@ fn dav_put(opts DavOptions, mut req Request, mut res Response) {
 	}
 	mut existed := false
 	mut path := ''
+	mut etag := ''
 	if os.exists(t.fs) {
 		if os.is_link(t.fs) {
 			dav_error(mut res, 403, '')
@@ -469,8 +585,17 @@ fn dav_put(opts DavOptions, mut req Request, mut res Response) {
 		}
 		existed = true
 		path = real
+		st := os.stat(path) or {
+			dav_error(mut res, 500, '')
+			return
+		}
+		etag = file_etag(st.size, st.mtime)
 	} else {
 		path = dav_new_target(t, mut res) or { return }
+	}
+	if dav_put_precondition_failed(req, etag) {
+		dav_error(mut res, 412, '')
+		return
 	}
 	tmp := '${path}.tmp-${time.now().unix_nano()}'
 	os.write_bytes(tmp, req.body) or {
@@ -624,17 +749,6 @@ fn dav_prepare_xfer(opts DavOptions, mut req Request, mut res Response, is_move 
 			dav_error(mut res, 412, '')
 			return none
 		}
-		if os.is_dir(dest_real) {
-			os.rmdir_all(dest_real) or {
-				dav_error(mut res, 500, '')
-				return none
-			}
-		} else {
-			os.rm(dest_real) or {
-				dav_error(mut res, 500, '')
-				return none
-			}
-		}
 		dst = dest_real
 	} else {
 		dst = dav_new_target(dest, mut res) or { return none }
@@ -689,20 +803,52 @@ fn dav_copy_tree(src string, dst string, prefix string, rel string, mut failures
 	} }
 }
 
+fn dav_stage_path(dst string) string {
+	return '${dst}.davtmp-${time.now().unix_nano()}'
+}
+
+fn dav_remove_any(path string) ! {
+	if os.exists(path) || os.is_link(path) {
+		if os.is_dir(path) && !os.is_link(path) {
+			os.rmdir_all(path)!
+		} else {
+			os.rm(path)!
+		}
+	}
+}
+
+fn dav_commit_stage(stage string, dst string, existed bool) ! {
+	mut backup := ''
+	if existed {
+		backup = '${dst}.davbak-${time.now().unix_nano()}'
+		os.rename(dst, backup)!
+	}
+	os.rename(stage, dst) or {
+		if backup != '' {
+			os.rename(backup, dst) or {}
+		}
+		return err
+	}
+	if backup != '' {
+		dav_remove_any(backup) or {}
+	}
+}
+
 fn dav_copy(opts DavOptions, mut req Request, mut res Response) {
 	x := dav_prepare_xfer(opts, mut req, mut res, false) or { return }
+	stage := dav_stage_path(x.dst)
 	mut items := []DavItem{}
 	if os.is_dir(x.src) {
 		if x.depth == '0' {
-			os.mkdir(x.dst) or {
+			os.mkdir(stage) or {
 				dav_error(mut res, 500, '')
 				return
 			}
 		} else {
-			dav_copy_tree(x.src, x.dst, opts.prefix, x.dst_rel, mut items)
+			dav_copy_tree(x.src, stage, opts.prefix, x.dst_rel, mut items)
 		}
 	} else {
-		os.cp(x.src, x.dst) or {
+		os.cp(x.src, stage) or {
 			items << DavItem{
 				href:   dav_href(opts.prefix, x.dst_rel, false)
 				status: 500
@@ -710,7 +856,13 @@ fn dav_copy(opts DavOptions, mut req Request, mut res Response) {
 		}
 	}
 	if items.len > 0 {
+		dav_remove_any(stage) or {}
 		dav_send_multistatus(mut res, items)
+		return
+	}
+	dav_commit_stage(stage, x.dst, x.existed) or {
+		dav_remove_any(stage) or {}
+		dav_error(mut res, 500, '')
 		return
 	}
 	res.set_status(if x.existed { 204 } else { 201 })
@@ -718,23 +870,40 @@ fn dav_copy(opts DavOptions, mut req Request, mut res Response) {
 
 fn dav_move(opts DavOptions, mut req Request, mut res Response) {
 	x := dav_prepare_xfer(opts, mut req, mut res, true) or { return }
+	stage := dav_stage_path(x.dst)
 	mut items := []DavItem{}
-	os.rename(x.src, x.dst) or {
-		dav_copy_tree(x.src, x.dst, opts.prefix, x.dst_rel, mut items)
-		if items.len == 0 {
-			if os.is_dir(x.src) {
-				os.rmdir_all(x.src) or {
-					items << DavItem{
-						href:   dav_href(opts.prefix, x.src_rel, true)
-						status: 500
-					}
+	mut copied := false
+	os.rename(x.src, stage) or {
+		copied = true
+		dav_copy_tree(x.src, stage, opts.prefix, x.dst_rel, mut items)
+		if items.len > 0 {
+			dav_remove_any(stage) or {}
+			dav_send_multistatus(mut res, items)
+			return
+		}
+	}
+	dav_commit_stage(stage, x.dst, x.existed) or {
+		if copied {
+			dav_remove_any(stage) or {}
+		} else {
+			os.rename(stage, x.src) or {}
+		}
+		dav_error(mut res, 500, '')
+		return
+	}
+	if copied {
+		if os.is_dir(x.src) {
+			os.rmdir_all(x.src) or {
+				items << DavItem{
+					href:   dav_href(opts.prefix, x.src_rel, true)
+					status: 500
 				}
-			} else {
-				os.rm(x.src) or {
-					items << DavItem{
-						href:   dav_href(opts.prefix, x.src_rel, false)
-						status: 500
-					}
+			}
+		} else {
+			os.rm(x.src) or {
+				items << DavItem{
+					href:   dav_href(opts.prefix, x.src_rel, false)
+					status: 500
 				}
 			}
 		}

@@ -226,7 +226,11 @@ fn dav_xml_escape(s string) string {
 	return out.bytestr()
 }
 
-fn dav_write_prop(p DavPropValue, mut out []u8) {
+fn dav_xml_indent(level int) string {
+	return '\n' + '  '.repeat(level)
+}
+
+fn dav_write_prop(p DavPropValue, mut out []u8, level int) {
 	mut name := p.local
 	mut attrs := ''
 	if p.uri == dav_uri {
@@ -235,8 +239,15 @@ fn dav_write_prop(p DavPropValue, mut out []u8) {
 		name = 'N:${p.local}'
 		attrs = ' xmlns:N="${dav_xml_escape(p.uri)}"'
 	}
+	out << dav_xml_indent(level).bytes()
 	if p.inner == '' {
 		out << '<${name}${attrs}/>'.bytes()
+	} else if p.inner.starts_with('<') {
+		out << '<${name}${attrs}>'.bytes()
+		out << dav_xml_indent(level + 1).bytes()
+		out << p.inner.bytes()
+		out << dav_xml_indent(level).bytes()
+		out << '</${name}>'.bytes()
 	} else {
 		out << '<${name}${attrs}>${p.inner}</${name}>'.bytes()
 	}
@@ -245,35 +256,66 @@ fn dav_write_prop(p DavPropValue, mut out []u8) {
 fn dav_multistatus(items []DavItem) string {
 	mut out := []u8{cap: 1024}
 	out << '<?xml version="1.0" encoding="utf-8"?>'.bytes()
+	out << dav_xml_indent(0).bytes()
 	out << '<D:multistatus xmlns:D="DAV:">'.bytes()
 	for it in items {
-		out << '<D:response><D:href>${dav_xml_escape(it.href)}</D:href>'.bytes()
+		out << dav_xml_indent(1).bytes()
+		out << '<D:response>'.bytes()
+		out << dav_xml_indent(2).bytes()
+		out << '<D:href>${dav_xml_escape(it.href)}</D:href>'.bytes()
 		if it.status != 0 {
+			out << dav_xml_indent(2).bytes()
 			out << '<D:status>HTTP/1.1 ${it.status} ${status_text(it.status)}</D:status>'.bytes()
 		} else {
 			if it.found.len > 0 {
-				out << '<D:propstat><D:prop>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '<D:propstat>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:prop>'.bytes()
 				for p in it.found {
-					dav_write_prop(p, mut out)
+					dav_write_prop(p, mut out, 4)
 				}
-				out << '</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '</D:prop>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:status>HTTP/1.1 200 OK</D:status>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '</D:propstat>'.bytes()
 			}
 			if it.missing.len > 0 {
-				out << '<D:propstat><D:prop>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '<D:propstat>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:prop>'.bytes()
 				for p in it.missing {
 					dav_write_prop(DavPropValue{
 						uri:   p.uri
 						local: p.local
-					}, mut out)
+					}, mut out, 4)
 				}
-				out << '</D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '</D:prop>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:status>HTTP/1.1 404 Not Found</D:status>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '</D:propstat>'.bytes()
 			}
 			if it.found.len == 0 && it.missing.len == 0 {
-				out << '<D:propstat><D:prop/><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '<D:propstat>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:prop/>'.bytes()
+				out << dav_xml_indent(3).bytes()
+				out << '<D:status>HTTP/1.1 200 OK</D:status>'.bytes()
+				out << dav_xml_indent(2).bytes()
+				out << '</D:propstat>'.bytes()
 			}
 		}
+		out << dav_xml_indent(1).bytes()
 		out << '</D:response>'.bytes()
 	}
+	out << dav_xml_indent(0).bytes()
 	out << '</D:multistatus>'.bytes()
+	out << '\n'.bytes()
 	return out.bytestr()
 }
