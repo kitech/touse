@@ -1,5 +1,6 @@
 module http
 
+import encoding.base64
 import net
 import os
 import time
@@ -77,6 +78,10 @@ fn dav_req(port int, method string, path string, headers []string, body string) 
 	}
 	raw += 'Content-Length: ${body.len}\r\n\r\n' + body
 	return dav_fetch(port, raw)
+}
+
+fn dav_basic_header(user string, pass string) string {
+	return 'Authorization: Basic ' + base64.encode('${user}:${pass}'.bytes())
 }
 
 fn test_dav_options_and_unsupported() {
@@ -416,4 +421,181 @@ fn test_dav_symlink_refused() {
 	copy_dir := dav_req(port, 'COPY', '/dav/empty', ['Destination: /dav/empty2'], '')
 	assert dav_status(copy_dir) == 201
 	assert os.is_dir(os.join_path(f.root, 'empty2'))
+}
+
+fn test_dav_auth() {
+	f := dav_fixture('auth')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+		realm:  'touse-dav'
+		auth:   fn (a AuthOptions) bool {
+			if a.path == '/dav/index.txt' && a.query == 'x=1&y=2' && a.user == 'alice'
+				&& a.pass == 's:cret' && a.ip == '127.0.0.1' && a.port > 0 && a.port < 65536
+				&& a.cookie == 'sid=abc; theme=dark' && !a.via_proxy && a.ua == 'test-agent/1.0'
+				&& a.ref == 'https://example.test/from' {
+				return true
+			}
+			if a.path == '/dav/index.txt' && a.query == 'sig=a%2Fb' && a.user == 'alice'
+				&& a.pass == 's:cret' {
+				return true
+			}
+			if a.path == '/dav/index.txt' && a.query == '' && a.user == 'alice'
+				&& a.pass == 's:cret' {
+				return true
+			}
+			if a.path == '/dav/sub/' && a.user == 'alice' && a.pass == 's:cret' {
+				return true
+			}
+			if a.path == '/dav/cookie.txt' && a.user == '' && a.pass == '' && a.cookie == 'sid=abc' {
+				return true
+			}
+			if a.path == '/dav/emptyhdr.txt' && a.user == '' && a.pass == '' && a.cookie == ''
+				&& a.ua == '' && a.ref == '' && !a.via_proxy {
+				return true
+			}
+			return false
+		}
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	full := dav_req(port, 'GET', '/dav/index.txt?x=1&y=2', [
+		dav_basic_header('alice', 's:cret'),
+		'Cookie: sid=abc; theme=dark',
+		'User-Agent: test-agent/1.0',
+		'Referer: https://example.test/from',
+	], '')
+	assert dav_status(full) == 200
+	assert full.ends_with('hello')
+
+	sig := dav_req(port, 'GET', '/dav/%69ndex.txt?sig=a%2Fb', [
+		dav_basic_header('alice', 's:cret'),
+	], '')
+	assert dav_status(sig) == 200
+
+	plain := dav_req(port, 'GET', '/dav/index.txt', [
+		dav_basic_header('alice', 's:cret'),
+	], '')
+	assert dav_status(plain) == 200
+
+	dot := dav_req(port, 'GET', '/dav/./index.txt?x=1&y=2', [
+		dav_basic_header('alice', 's:cret'),
+		'Cookie: sid=abc; theme=dark',
+		'User-Agent: test-agent/1.0',
+		'Referer: https://example.test/from',
+	], '')
+	assert dav_status(dot) == 200
+
+	duplicate := dav_req(port, 'GET', '/dav//index.txt?x=1&y=2', [
+		dav_basic_header('alice', 's:cret'),
+		'Cookie: sid=abc; theme=dark',
+		'User-Agent: test-agent/1.0',
+		'Referer: https://example.test/from',
+	], '')
+	assert dav_status(duplicate) == 200
+
+	slash := dav_req(port, 'PROPFIND', '/dav/sub/', [
+		dav_basic_header('alice', 's:cret'),
+		'Depth: 0',
+	], '')
+	assert dav_status(slash) == 207
+
+	cookie := dav_req(port, 'OPTIONS', '/dav/cookie.txt', ['Cookie: sid=abc'], '')
+	assert dav_status(cookie) == 200
+
+	empty_headers := dav_req(port, 'OPTIONS', '/dav/emptyhdr.txt', [], '')
+	assert dav_status(empty_headers) == 200
+
+	missing_auth := dav_req(port, 'GET', '/dav/index.txt', [], '')
+	assert dav_status(missing_auth) == 401
+	assert dav_header(missing_auth, 'WWW-Authenticate') == 'Basic realm="touse-dav"'
+
+	wrong := dav_req(port, 'GET', '/dav/index.txt?x=1&y=2', [
+		dav_basic_header('alice', 'bad'),
+	], '')
+	assert dav_status(wrong) == 401
+
+	bearer := dav_req(port, 'GET', '/dav/index.txt', ['Authorization: Bearer token'],
+		'')
+	assert dav_status(bearer) == 401
+
+	bad64 := dav_req(port, 'GET', '/dav/index.txt', ['Authorization: Basic !!!'], '')
+	assert dav_status(bad64) == 401
+
+	no_colon := dav_req(port, 'GET', '/dav/index.txt', [
+		'Authorization: Basic ' + base64.encode('alice'.bytes()),
+	], '')
+	assert dav_status(no_colon) == 401
+
+	put := dav_req(port, 'PUT', '/dav/new.txt', [], 'blocked')
+	assert dav_status(put) == 401
+	assert !os.exists(os.join_path(f.root, 'new.txt'))
+}
+
+fn test_dav_auth_proxy_headers() {
+	f := dav_fixture('auth_proxy')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+		auth:   fn (a AuthOptions) bool {
+			return a.path == '/dav/' && a.via_proxy && a.ip == '127.0.0.1' && a.port > 0
+				&& a.port < 65536
+		}
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	for header in [
+		'Via: 1.1 proxy',
+		'Forwarded: for=1.2.3.4',
+		'X-Forwarded-For: 1.2.3.4',
+		'X-Forwarded-Proto: https',
+		'X-Real-IP: 1.2.3.4',
+	] {
+		resp := dav_req(port, 'OPTIONS', '/dav/', [header], '')
+		assert dav_status(resp) == 200
+	}
+
+	empty := dav_req(port, 'OPTIONS', '/dav/', ['Via: '], '')
+	assert dav_status(empty) == 401
+
+	plain := dav_req(port, 'OPTIONS', '/dav/', [], '')
+	assert dav_status(plain) == 401
+}
+
+fn test_dav_auth_realm_escaping() {
+	f := dav_fixture('auth_realm')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+		realm:  'touse"dav\\x'
+		auth:   fn (a AuthOptions) bool {
+			return false
+		}
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	resp := dav_req(port, 'OPTIONS', '/dav/', [], '')
+	assert dav_status(resp) == 401
+	assert dav_header(resp, 'WWW-Authenticate') == 'Basic realm="touse\\"dav\\\\x"'
 }

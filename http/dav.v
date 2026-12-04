@@ -1,16 +1,39 @@
 module http
 
+import encoding.base64
 import net.urllib
 import os
+import strconv
 import time
 
 const dav_allow = 'OPTIONS, GET, HEAD, PROPFIND, MKCOL, PUT, DELETE, COPY, MOVE'
+const dav_proxy_headers = ['via', 'forwarded', 'x-forwarded-for', 'x-forwarded-proto', 'x-real-ip']
+
+// AuthOptions is passed to DavAuthHook for every WebDAV request.
+pub struct AuthOptions {
+pub:
+	user      string // Basic username; empty without valid credentials
+	pass      string // Basic password; empty without valid credentials
+	path      string // decoded and cleaned request path, without query
+	query     string // raw query string, without '?'
+	ip        string // direct peer IP, without port
+	port      int    // direct peer port; 0 when unavailable
+	cookie    string // raw Cookie header
+	via_proxy bool   // true when a proxy-related request header is present
+	ua        string // raw User-Agent header
+	ref       string // raw Referer header
+}
+
+// DavAuthHook authorizes one WebDAV request. Returning false sends 401.
+pub type DavAuthHook = fn (auth AuthOptions) bool
 
 // DavOptions configures a WebDAV class 1 handler over a local directory.
 pub struct DavOptions {
 pub:
 	root   string
 	prefix string = '/'
+	auth   ?DavAuthHook
+	realm  string = 'DAV'
 }
 
 // dav_handler returns a Handler serving opts.root under opts.prefix.
@@ -41,6 +64,12 @@ struct DavXfer {
 }
 
 fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
+	if auth := opts.auth {
+		if !auth(dav_auth_options(req)) {
+			dav_unauthorized(opts.realm, mut res)
+			return
+		}
+	}
 	match req.method {
 		'OPTIONS' { dav_options(mut res) }
 		'PROPFIND' { dav_propfind(opts, mut req, mut res) }
@@ -52,6 +81,110 @@ fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
 		'MOVE' { dav_move(opts, mut req, mut res) }
 		else { dav_method_not_allowed(mut res) }
 	}
+}
+
+fn dav_auth_options(req &Request) AuthOptions {
+	user, pass := dav_basic_credentials(req)
+	ip, port := dav_remote_addr(req.remote)
+	return AuthOptions{
+		user:      user
+		pass:      pass
+		path:      dav_auth_path(req.path)
+		query:     req.query_string
+		ip:        ip
+		port:      port
+		cookie:    req.header('cookie') or { '' }
+		via_proxy: dav_via_proxy(req)
+		ua:        req.header('user-agent') or { '' }
+		ref:       req.header('referer') or { '' }
+	}
+}
+
+fn dav_auth_path(raw string) string {
+	if raw == '*' {
+		return '*'
+	}
+	decoded := url_decode_path(raw) or { return raw }
+	cleaned := clean_url_path(decoded) or { return decoded }
+	mut out := if cleaned == '' { '/' } else { '/' + cleaned }
+	if decoded.ends_with('/') && !out.ends_with('/') {
+		out += '/'
+	}
+	return out
+}
+
+fn dav_basic_credentials(req &Request) (string, string) {
+	value := (req.header('authorization') or { '' }).trim_space()
+	space := value.index_u8(` `)
+	if space <= 0 {
+		return '', ''
+	}
+	if value[..space].to_lower() != 'basic' {
+		return '', ''
+	}
+	token := value[space + 1..].trim_space()
+	if token == '' {
+		return '', ''
+	}
+	decoded := base64.decode(token)
+	if decoded.len == 0 {
+		return '', ''
+	}
+	for b in decoded {
+		if b == 0 {
+			return '', ''
+		}
+	}
+	text := decoded.bytestr()
+	colon := text.index_u8(`:`)
+	if colon < 0 {
+		return '', ''
+	}
+	return text[..colon], text[colon + 1..]
+}
+
+fn dav_remote_addr(remote string) (string, int) {
+	s := remote.trim_space()
+	if s == '' {
+		return '', 0
+	}
+	if s.starts_with('[') {
+		end := s.index_u8(`]`)
+		if end < 0 {
+			return s, 0
+		}
+		ip := s[1..end]
+		rest := s[end + 1..]
+		if rest.starts_with(':') {
+			port := strconv.atoi(rest[1..]) or { 0 }
+			return ip, port
+		}
+		return ip, 0
+	}
+	if s.count(':') != 1 {
+		return s, 0
+	}
+	colon := s.last_index_u8(`:`)
+	port := strconv.atoi(s[colon + 1..]) or { 0 }
+	return s[..colon], port
+}
+
+fn dav_via_proxy(req &Request) bool {
+	for name in dav_proxy_headers {
+		if value := req.header(name) {
+			if value.trim_space() != '' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn dav_unauthorized(realm string, mut res Response) {
+	res.set_status(401)
+	escaped := realm.replace('\\', '\\\\').replace('"', '\\"')
+	res.header('WWW-Authenticate', 'Basic realm="${escaped}"')
+	res.text('unauthorized\n')
 }
 
 fn dav_options(mut res Response) {

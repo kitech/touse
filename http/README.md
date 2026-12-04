@@ -130,7 +130,75 @@ server.mount('/dav', http.dav_handler(http.DavOptions{
 - 支持 `OPTIONS`、`GET`、`HEAD`、`PROPFIND`、`MKCOL`、`PUT`、`DELETE`、`COPY`、`MOVE`。
 - `PROPPATCH` 返回 `405`，且不出现在 `Allow` 中；`LOCK` / `UNLOCK` 同样 `405`。
 - 不保存 dead properties，也不实现锁；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。
-- 无认证、无 TLS，不要直接暴露到公网。
+- 默认无认证、无 TLS；可配置 `auth` 回调（见下文），但回调本身不提供 TLS，不要直接暴露到公网。
+
+### 认证
+
+`DavOptions.auth` 是可选回调，签名为 `fn (auth AuthOptions) bool`。返回 `true` 放行，
+返回 `false` 统一返回 `401`：
+
+```v
+server.dav(http.DavOptions{
+	root:   './data'
+	prefix: '/dav'
+	realm:  'touse-dav'
+	auth:   fn (a http.AuthOptions) bool {
+		// 来自本机反向代理 + 会话 Cookie
+		if a.via_proxy && a.ip == '127.0.0.1' && a.cookie.contains('sid=valid') {
+			return true
+		}
+		// 签名 URL（query 保持原始编码）
+		if a.path.starts_with('/dav/shared/') && a.query.contains('sig=valid') {
+			return true
+		}
+		// 回退到 Basic
+		return a.user == 'alice' && a.pass == 'secret'
+	}
+})
+```
+
+`AuthOptions` 字段：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `user` | `string` | Basic 用户名；无凭据、非 Basic、解析失败时为空 |
+| `pass` | `string` | Basic 密码；按第一个 `:` 切分，密码可含 `:`；无凭据时为空 |
+| `path` | `string` | 百分号解码并规范化后的路径，不含 query，保留前导/末尾 `/` |
+| `query` | `string` | `?` 之后的原始内容，不含 `?`，不做百分号解码 |
+| `ip` | `string` | 直连对端 IP，不含端口 |
+| `port` | `int` | 直连对端端口；解析失败为 `0` |
+| `cookie` | `string` | 原始 `Cookie` 头；没有时为空 |
+| `via_proxy` | `bool` | 带代理相关请求头时为 `true` |
+| `ua` | `string` | 原始 `User-Agent` 头；没有时为空 |
+| `ref` | `string` | 原始 `Referer` 头；没有时为空 |
+
+行为：
+
+- 未配置 `auth`：行为与之前完全一致。
+- 配置 `auth`：所有 DAV 请求（含 `OPTIONS`）都会调用回调。
+- 没有 `Authorization` 时 `user` / `pass` 为空，仍会调用回调，便于 Cookie / IP / 路径认证。
+- 回调返回 `false` → `401` + `WWW-Authenticate: Basic realm="<realm>"`，不执行任何 DAV 方法。
+- `realm` 默认 `DAV`；响应头中的 `"` 和 `\` 会转义。
+- 不内置用户库、限速、审计或 `basic_challenge` 开关。
+
+`path` 与 DAV handler 使用同一套规范化规则，避免 `.`、重复 `/` 绕过允许/拒绝规则：
+
+| 请求路径 | `AuthOptions.path` |
+|---|---|
+| `/dav/a%20b.txt` | `/dav/a b.txt` |
+| `/dav/./sub/` | `/dav/sub/` |
+| `/dav//x` | `/dav/x` |
+| `/dav/../secret` | 无法规范化，随后 DAV 返回 `403` |
+
+`via_proxy` 只检查以下请求头是否存在且非空：`Via`、`Forwarded`、`X-Forwarded-For`、
+`X-Forwarded-Proto`、`X-Real-IP`。
+
+安全边界：
+
+- Basic 凭据是明文，**只有套在 TLS 后面才有意义**。
+- `via_proxy`、`ua`、`ref` 都可被客户端伪造；信任边界应由前置代理保证。
+- `ip` / `port` 是直连对端地址，不是 `X-Forwarded-For` 中的客户端地址。
+- 密码比较、登录限速、审计由使用端负责；长期密码建议使用常量时间比较。
 
 ### PROPFIND
 
