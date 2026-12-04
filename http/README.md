@@ -104,7 +104,7 @@ server.mount('/assets', static_handler(StaticOptions{
 
 ## WebDAV
 
-`server.dav()` 在挂载前缀下提供 **WebDAV class 1 读侧子集**，后端是本地目录：
+`server.dav()` 在挂载前缀下提供 **WebDAV class 1** 读写能力（含 dead properties），后端是本地目录：
 
 ```v
 mut server := http.new_server(http.Config{
@@ -127,9 +127,10 @@ server.mount('/dav', http.dav_handler(http.DavOptions{
 ```
 
 - `OPTIONS` 返回 `DAV: 1`、`Allow`、`MS-Author-Via: DAV`。
-- 支持 `OPTIONS`、`GET`、`HEAD`、`PROPFIND`、`MKCOL`、`PUT`、`DELETE`、`COPY`、`MOVE`。
-- `PROPPATCH` 返回 `405`，且不出现在 `Allow` 中；`LOCK` / `UNLOCK` 同样 `405`。
-- 不保存 dead properties，也不实现锁；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。
+- 支持 `OPTIONS`、`GET`、`HEAD`、`PROPFIND`、`PROPPATCH`、`MKCOL`、`PUT`、`DELETE`、`COPY`、`MOVE`。
+- 所有 DAV 响应带 `Cache-Control: no-cache`。
+- 支持 dead properties，存储在挂载根的 `.touse-dav-props`；该路径对 DAV 客户端保留并隐藏。
+- 不实现 `LOCK` / `UNLOCK`；保留 `DAV: 1` 只为兼容 Windows/macOS 客户端的 class 1 探测。
 - 默认无认证、无 TLS；可配置 `auth` 回调（见下文），但回调本身不提供 TLS，不要直接暴露到公网。
 
 ### 认证
@@ -181,6 +182,8 @@ server.dav(http.DavOptions{
 
 - 未配置 `auth`：行为与之前完全一致。
 - 配置 `auth`：所有 DAV 请求（含 `OPTIONS`）都会调用回调。
+- `COPY` / `MOVE` 会额外用 `Destination` 的规范化路径再调用一次回调；任一目标被拒绝都返回 `401`，
+  且不会读写目标。`headers` 快照保持不变，第二次调用的 `path` 是目标路径，`query` 为空。
 - 没有 `Authorization` 时 `user` / `pass` 为空，仍会调用回调，便于 Cookie / IP / 路径认证。
 - 回调返回 `false` → `401` + `WWW-Authenticate: Basic realm="<realm>"`，不执行任何 DAV 方法。
 - `realm` 默认 `DAV`；响应头中的 `"` 和 `\` 会转义。
@@ -216,37 +219,67 @@ server.dav(http.DavOptions{
 - RFC 4918 §9.1 要求缺省等同 `infinity`；本实现对 class 1 客户端默认按 `1`，兼容不发送 `Depth` 的客户端。
 - 空 body 等价 `allprop`；`prop` / `allprop` / `propname` 三选一，缺失或重复 → `400`。
 - 内置 live 属性：`resourcetype`、`displayname`、`getcontentlength`（仅文件）、`getcontenttype`、
-  `getlastmodified`、`getetag`、`creationdate`。
+  `getlastmodified`、`getetag`、`creationdate`（取 `mtime`，避免 `ctime` 在复制后变化）。
+- `allprop` 同时返回 dead properties；`propname` 也返回 dead 属性名。
+- `allprop` 可带 `<D:include>` 追加属性；`include` 只允许与 `allprop` 组合，否则 `400`。
 - 未知属性放入 `404 Not Found` 的 `propstat`；`propname` 只返回空元素名。
 - `Depth: 1` 的子项按名称排序；符号链接或越界子项在 `207` 中单独返回 `403`。
+
+### PROPPATCH 与 dead properties
+
+- 支持 `DAV:set` / `DAV:remove`；成功返回 `207`，每个属性一个 `200 OK` 的 `propstat`。
+- dead properties 按资源相对路径保存在 `<root>/.touse-dav-props`；文件格式内部使用 base64 字段，
+  写入采用临时文件 + `rename` 原子替换。
+- live 属性（`resourcetype`、`displayname`、`getcontentlength`、`getcontenttype`、
+  `getlastmodified`、`getetag`、`creationdate`）受保护：请求中只要包含受保护属性，整个 `PROPPATCH`
+  不落盘；受保护属性返回 `403` + `<D:cannot-modify-protected-property/>`，其余属性返回 `424`
+  （`Failed Dependency`）。
+- `PROPPATCH` 目标是目录或文件均可；目标不存在 → `404`；XML 非法、缺少 `set`/`remove`/`prop`
+  或空 body → `400`。
+- `DELETE` 会一并删除该资源及其子树的 dead properties。
+- `COPY` 复制源子树的 dead properties；`Depth: 0` 的集合 `COPY` 只复制集合自身的属性。
+  `MOVE` 移动属性并清理源；覆盖目标时先清理目标原有 dead properties。
+- `.touse-dav-props`、其临时文件及子路径对 DAV 客户端保留：不出现在 `PROPFIND` 子项中，
+  直接访问返回 `403`。
 
 ### URL 规范化
 
 - 已存在的集合不带尾斜杠（如 `/dav/sub`）→ `301`，`Location` 与 `Content-Location`
   指向规范 URL（如 `/dav/sub/`），query 原样保留。
 - 已存在的非集合带尾斜杠（如 `/dav/index.txt/`）→ `404`，避免同一文件出现两个可访问 URL。
-- 不存在的目标不做重定向：`MKCOL /dav/new` 与 `/dav/new/` 都按现有逻辑创建集合；
-  `Destination` 仍按去尾斜杠后的路径解析。
+- 不存在的目标不做重定向：`MKCOL /dav/new` 与 `/dav/new/` 都按现有逻辑创建集合。
+- `Destination` 同样先做百分号解码与规范化：
+  - 不存在的文件目标带尾斜杠（`PUT` / `COPY` / `MOVE` 的源是文件）→ `409`；
+    集合目标带尾斜杠是合法的，会创建集合。
+  - 相对路径、非法百分号转义 → `400`；跨 origin、跨挂载前缀或路径穿越 → `502`。
+  - `https` 绝对 URI 仅在请求带 `X-Forwarded-Proto: https` 时接受，否则 `502`。
 - 规范化在认证之后执行；`AuthOptions.path` 始终不含尾斜杠（挂载根为 `/`）。
 
 ### 写入与移动
 
 - `PUT`：同目录临时文件 + 原子 `rename`；新建 `201`，覆盖 `204`；带 `Content-Range` → `400`；
-  目标是目录 → `405`；父目录不存在 → `409`。
+  目标是目录 → `405`；父目录不存在 → `409`；不存在的目标带尾斜杠 → `409`。
 - `PUT` 条件请求：`If-Match` 使用强比较（`W/` 弱标签不匹配），`If-None-Match` 使用弱比较；
   `If-None-Match: *` 表示仅新建；条件不满足 → `412`，且内容与版本保持不变。
 - `MKCOL`：带 body → `415`；已存在 → `405`；父目录不存在 → `409`；成功 `201`。
 - `DELETE`：集合 `Depth` 非 `infinity` → `400`；删除成功 `204`；删除挂载根本身 → `403`。
+  `If-Match` / `If-None-Match` / `If-Unmodified-Since` 不满足 → `412`，文件与 dead properties 均保持不变。
+- `GET` / `HEAD`：`If-Match` 不满足 → `412`；`If-None-Match` 匹配 → `304`；
+  `If-Unmodified-Since` 不满足 → `412`。
 - `COPY` / `MOVE`：
-  - 缺失 `Destination` → `400`；跨 host / 跨挂载前缀 → `502`；源与目标相同 → `403`。
+  - 缺失 `Destination`、相对路径、非法转义 → `400`；跨 host / 跨挂载前缀 / 路径穿越 → `502`；
+    源与目标相同 → `403`；`Destination` 需要认证但被拒绝 → `401`。
   - 目标在源内或源在目标内 → `409`。
   - `Overwrite` 缺省为 `T`；`F` 且目标存在 → `412`。
+  - 源资源的 `If-Match` / `If-None-Match` / `If-Unmodified-Since` 不满足 → `412`，不创建或移动任何内容。
   - 覆盖先写入 `<目标>.davtmp-<nano>`；目标已存在时先 `rename` 到 `<目标>.davbak-<nano>`，
     替换成功后再删除备份；失败时回滚，旧目标不会提前丢失。
   - 新建 `201`，覆盖 `204`；部分失败返回 `207`，目标保持原样，不残留临时/备份文件。
   - 集合 `COPY` 缺省 `Depth: infinity`，也接受 `0`；集合 `MOVE` 只接受 `infinity` / 缺省，`0` → `400`。
   - `MOVE` 优先 `rename` 到临时位置，失败再递归复制并删源。
-- 写操作（`PUT` / `DELETE` / `COPY` / `MOVE` 的源或目标）遇到符号链接 → `403`。
+- 所有 DAV 方法都拒绝路径中任一组件为符号链接（包括父目录），返回 `403`；`PROPFIND` 子项中的
+  符号链接在 `207` 中单独报告 `403`。
+- `ETag` 由 `size`、`mtime` 与 `inode` 组成，覆盖同一秒内同尺寸改写也能区分。
 
 ### XML 与限制
 
@@ -420,8 +453,8 @@ http/
 ├── socket.v               # 跨平台 C socket 封装
 ├── server.v               # Server / 路由 / accept 循环 / on_accept
 ├── static.v               # 静态文件 / 目录列表 / Range / 条件请求
-├── dav.v                  # WebDAV 方法 / 路由 / COPY / MOVE
-├── dav_xml.v              # PROPFIND 解析与 multistatus 输出
+├── dav.v                  # WebDAV 方法 / 路由 / Destination / COPY / MOVE
+├── dav_xml.v              # PROPFIND / PROPPATCH 解析、dead properties 与 multistatus 输出
 ├── dav_test.v             # WebDAV 测试
 ├── http_test.v            # 测试
 ├── example/main.v         # 示例

@@ -109,7 +109,7 @@ fn serve_static_file(path string, mut req Request, mut res Response) {
 		return
 	}
 	total := i64(st.size)
-	etag := file_etag(st.size, st.mtime)
+	etag := file_etag(st.size, st.mtime, st.inode)
 	res.header('ETag', etag)
 	res.header('Last-Modified', time.unix(st.mtime).http_header_string())
 	res.header('Accept-Ranges', 'bytes')
@@ -144,7 +144,7 @@ fn serve_static_listing(dir string, rel string, url_path string, mut req Request
 		res.text('forbidden\n')
 		return
 	}
-	etag := dir_etag(st.size, st.mtime)
+	etag := dir_etag(st.size, st.mtime, st.inode)
 	res.header('ETag', etag)
 	res.header('Last-Modified', time.unix(st.mtime).http_header_string())
 	if not_modified(req, etag, st.mtime) {
@@ -233,12 +233,12 @@ fn send_file_body(fd int, path string, offset i64, length i64, timeout_ms int, s
 	}
 }
 
-fn file_etag(size u64, mtime i64) string {
-	return '"${size}-${mtime}"'
+fn file_etag(size u64, mtime i64, inode u64) string {
+	return '"${size}-${mtime}-${inode}"'
 }
 
-fn dir_etag(size u64, mtime i64) string {
-	return '"d-${size}-${mtime}"'
+fn dir_etag(size u64, mtime i64, inode u64) string {
+	return '"d-${size}-${mtime}-${inode}"'
 }
 
 fn not_modified(req &Request, etag string, mtime i64) bool {

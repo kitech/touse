@@ -123,12 +123,13 @@ fn test_dav_options_and_unsupported() {
 	assert dav_header(resp, 'DAV') == '1'
 	allow := dav_header(resp, 'Allow')
 	assert allow.contains('PROPFIND')
+	assert allow.contains('PROPPATCH')
 	assert allow.contains('COPY')
-	assert !allow.contains('PROPPATCH')
 	assert !allow.contains('LOCK')
 	assert dav_header(resp, 'MS-Author-Via') == 'DAV'
+	assert dav_header(resp, 'Cache-Control') == 'no-cache'
 
-	for method in ['PROPPATCH', 'LOCK', 'UNLOCK', 'POST'] {
+	for method in ['LOCK', 'UNLOCK', 'POST'] {
 		r := dav_req(port, method, '/dav/', [], '')
 		assert dav_status(r) == 405
 		assert dav_header(r, 'Allow').contains('PROPFIND')
@@ -180,6 +181,7 @@ fn test_dav_propfind() {
 	assert zero.contains('HTTP/1.1 404 Not Found')
 	assert zero.contains('\n      <D:status>HTTP/1.1 404 Not Found</D:status>')
 	assert zero.ends_with('</D:multistatus>\n')
+	assert dav_header(zero, 'Cache-Control') == 'no-cache'
 
 	one := dav_req(port, 'PROPFIND', '/dav/', ['Depth: 1'], '')
 	assert dav_status(one) == 207
@@ -190,6 +192,8 @@ fn test_dav_propfind() {
 	assert one.contains('<D:getcontentlength>5</D:getcontentlength>')
 	assert one.contains('\n          <D:collection/>')
 	assert one.contains('\n        <D:getcontentlength>5</D:getcontentlength>')
+	fst := os.stat(os.join_path(f.root, 'index.txt'))!
+	assert one.contains('<D:creationdate>${time.unix(fst.mtime).format_rfc3339()}</D:creationdate>')
 
 	malformed := dav_req(port, 'PROPFIND', '/dav/', ['Depth: 0'], '<d:propfind')
 	assert dav_status(malformed) == 400
@@ -776,4 +780,390 @@ fn test_dav_auth_realm_escaping() {
 	resp := dav_req(port, 'OPTIONS', '/dav/', [], '')
 	assert dav_status(resp) == 401
 	assert dav_header(resp, 'WWW-Authenticate') == 'Basic realm="touse\\"dav\\\\x"'
+}
+
+const dav_test_ns = 'urn:touse:dav-test'
+
+fn dav_propfind_prop_body(prop string) string {
+	return '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:prop><z:${prop}/></d:prop></d:propfind>'
+}
+
+fn dav_proppatch_set_body(name string, value string) string {
+	return '<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:set><d:prop><z:${name}>${value}</z:${name}></d:prop></d:set></d:propertyupdate>'
+}
+
+fn test_dav_proppatch_dead_props() {
+	f := dav_fixture('proppatch')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	set := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], dav_proppatch_set_body('color',
+		'blue'))
+	assert dav_status(set) == 207
+	assert set.to_lower().contains('content-type: application/xml')
+	assert set.contains('<D:status>HTTP/1.1 200 OK</D:status>')
+	assert set.contains('<N:color xmlns:N="${dav_test_ns}"/>')
+	assert os.exists(os.join_path(f.root, '.touse-dav-props'))
+
+	lookup := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert dav_status(lookup) == 207
+	assert lookup.contains('<N:color xmlns:N="${dav_test_ns}">blue</N:color>')
+
+	allprop := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], '')
+	assert allprop.contains('<N:color xmlns:N="${dav_test_ns}">blue</N:color>')
+
+	propname := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:propname/></d:propfind>')
+	assert propname.contains('<N:color xmlns:N="${dav_test_ns}"/>')
+
+	include := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:allprop/><d:include><z:missing/></d:include></d:propfind>')
+	assert dav_status(include) == 207
+	assert include.contains('<N:missing xmlns:N="${dav_test_ns}"/>')
+	assert include.contains('HTTP/1.1 404 Not Found')
+
+	include_bad := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], '<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:prop><z:color/></d:prop><d:include><z:color/></d:include></d:propfind>')
+	assert dav_status(include_bad) == 400
+
+	protected := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], '<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:set><d:prop><z:keep>yes</z:keep><d:getetag>"fake"</d:getetag></d:prop></d:set></d:propertyupdate>')
+	assert dav_status(protected) == 207
+	assert protected.contains('cannot-modify-protected-property')
+	assert protected.contains('HTTP/1.1 403 Forbidden')
+	assert protected.contains('HTTP/1.1 424 Failed Dependency')
+	keep_missing := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], dav_propfind_prop_body('keep'))
+	assert keep_missing.contains('HTTP/1.1 404 Not Found')
+
+	keep := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], dav_proppatch_set_body('keep',
+		'yes'))
+	assert dav_status(keep) == 207
+	keep_found := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], dav_propfind_prop_body('keep'))
+	assert keep_found.contains('<N:keep xmlns:N="${dav_test_ns}">yes</N:keep>')
+
+	remove := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], '<?xml version="1.0"?><d:propertyupdate xmlns:d="DAV:" xmlns:z="${dav_test_ns}"><d:remove><d:prop><z:color/></d:prop></d:remove></d:propertyupdate>')
+	assert dav_status(remove) == 207
+	gone := dav_req(port, 'PROPFIND', '/dav/index.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert gone.contains('HTTP/1.1 404 Not Found')
+
+	malformed := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], '<d:propertyupdate')
+	assert dav_status(malformed) == 400
+	empty := dav_req(port, 'PROPPATCH', '/dav/index.txt', [], '')
+	assert dav_status(empty) == 400
+	missing := dav_req(port, 'PROPPATCH', '/dav/nope', [], dav_proppatch_set_body('x',
+		'y'))
+	assert dav_status(missing) == 404
+
+	hidden := dav_req(port, 'PROPFIND', '/dav/', ['Depth: 1'], '')
+	assert !hidden.contains('.touse-dav-props')
+	reserved := dav_req(port, 'GET', '/dav/.touse-dav-props', [], '')
+	assert dav_status(reserved) == 403
+	reserved_put := dav_req(port, 'PUT', '/dav/.touse-dav-props', [], 'x')
+	assert dav_status(reserved_put) == 403
+
+	dir_set := dav_req(port, 'PROPPATCH', '/dav/sub/', [], dav_proppatch_set_body('color',
+		'green'))
+	assert dav_status(dir_set) == 207
+	dir_lookup := dav_req(port, 'PROPFIND', '/dav/sub/', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert dir_lookup.contains('green')
+}
+
+fn test_dav_props_copy_move_delete() {
+	f := dav_fixture('props_xfer')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	assert dav_status(dav_req(port, 'PROPPATCH', '/dav/index.txt', [], dav_proppatch_set_body('color',
+		'blue'))) == 207
+
+	copy := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/prop-copy.txt',
+	], '')
+	assert dav_status(copy) == 201
+	copied := dav_req(port, 'PROPFIND', '/dav/prop-copy.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert copied.contains('blue')
+
+	assert dav_status(dav_req(port, 'PUT', '/dav/prop-copy2.txt', [], 'old')) == 201
+	assert dav_status(dav_req(port, 'PROPPATCH', '/dav/prop-copy2.txt', [], dav_proppatch_set_body('color',
+		'green'))) == 207
+	assert dav_status(dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/prop-copy2.txt',
+	], '')) == 204
+	overwritten := dav_req(port, 'PROPFIND', '/dav/prop-copy2.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert overwritten.contains('blue')
+	assert !overwritten.contains('green')
+
+	move := dav_req(port, 'MOVE', '/dav/prop-copy.txt', [
+		'Destination: /dav/prop-moved.txt',
+	], '')
+	assert dav_status(move) == 201
+	moved := dav_req(port, 'PROPFIND', '/dav/prop-moved.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert moved.contains('blue')
+	assert dav_status(dav_req(port, 'PUT', '/dav/prop-copy.txt', [], 'fresh')) == 201
+	recreated := dav_req(port, 'PROPFIND', '/dav/prop-copy.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert recreated.contains('HTTP/1.1 404 Not Found')
+
+	assert dav_status(dav_req(port, 'PUT', '/dav/prop-del.txt', [], 'x')) == 201
+	assert dav_status(dav_req(port, 'PROPPATCH', '/dav/prop-del.txt', [], dav_proppatch_set_body('color',
+		'red'))) == 207
+	assert dav_status(dav_req(port, 'DELETE', '/dav/prop-del.txt', [], '')) == 204
+	assert dav_status(dav_req(port, 'PUT', '/dav/prop-del.txt', [], 'y')) == 201
+	deleted := dav_req(port, 'PROPFIND', '/dav/prop-del.txt', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert deleted.contains('HTTP/1.1 404 Not Found')
+
+	os.mkdir_all(os.join_path(f.root, 'propsdir')) or { panic('mkdir: ${err}') }
+	os.write_file(os.join_path(f.root, 'propsdir', 'child.txt'), 'child') or {
+		panic('write: ${err}')
+	}
+	assert dav_status(dav_req(port, 'PROPPATCH', '/dav/propsdir/child.txt', [], dav_proppatch_set_body('color',
+		'purple'))) == 207
+	assert dav_status(dav_req(port, 'COPY', '/dav/propsdir/', [
+		'Destination: /dav/propsdir0',
+		'Depth: 0',
+	], '')) == 201
+	shallow := dav_req(port, 'PROPFIND', '/dav/propsdir0/', ['Depth: 0'], dav_propfind_prop_body('color'))
+	assert shallow.contains('HTTP/1.1 404 Not Found')
+}
+
+fn test_dav_destination_rules() {
+	f := dav_fixture('destination')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	https_plain := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: https://127.0.0.1:${port}/dav/tls.txt',
+	], '')
+	assert dav_status(https_plain) == 502
+	assert !os.exists(os.join_path(f.root, 'tls.txt'))
+
+	https_proxy := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: https://127.0.0.1:${port}/dav/tls.txt',
+		'X-Forwarded-Proto: https',
+	], '')
+	assert dav_status(https_proxy) == 201
+	assert os.exists(os.join_path(f.root, 'tls.txt'))
+
+	https_other := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: https://example.com/dav/tls2.txt',
+		'X-Forwarded-Proto: https',
+	], '')
+	assert dav_status(https_other) == 502
+
+	encoded := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: http://127.0.0.1:${port}/dav/a%20b.txt',
+	], '')
+	assert dav_status(encoded) == 201
+	assert os.exists(os.join_path(f.root, 'a b.txt'))
+
+	relative := dav_req(port, 'COPY', '/dav/index.txt', ['Destination: dav/rel.txt'],
+		'')
+	assert dav_status(relative) == 400
+
+	bad_escape := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/%zz.txt',
+	], '')
+	assert dav_status(bad_escape) == 400
+
+	reserved := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/.touse-dav-props',
+	], '')
+	assert dav_status(reserved) == 403
+
+	slash_file := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/newfile/',
+	], '')
+	assert dav_status(slash_file) == 409
+	assert !os.exists(os.join_path(f.root, 'newfile'))
+
+	slash_dir := dav_req(port, 'COPY', '/dav/sub/', ['Destination: /dav/newdir/'], '')
+	assert dav_status(slash_dir) == 201
+	assert os.is_dir(os.join_path(f.root, 'newdir'))
+
+	put_slash := dav_req(port, 'PUT', '/dav/putdir/', [], 'x')
+	assert dav_status(put_slash) == 409
+}
+
+fn test_dav_destination_auth() {
+	f := dav_fixture('destination_auth')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+		auth:   fn (a AuthOptions) bool {
+			if a.path == '/dav/auth-src.txt' {
+				return true
+			}
+			return false
+		}
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	os.write_file(os.join_path(f.root, 'auth-src.txt'), 'auth') or { panic('write: ${err}') }
+	denied := dav_req(port, 'COPY', '/dav/auth-src.txt', [
+		'Destination: /dav/auth-dst.txt',
+	], '')
+	assert dav_status(denied) == 401
+	assert !os.exists(os.join_path(f.root, 'auth-dst.txt'))
+}
+
+fn test_dav_parent_symlink_refused() {
+	f := dav_fixture('parent_link')
+	os.symlink(f.base, os.join_path(f.root, 'linkdir')) or { panic('symlink: ${err}') }
+
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	get := dav_req(port, 'GET', '/dav/linkdir/secret.txt', [], '')
+	assert dav_status(get) == 403
+	put := dav_req(port, 'PUT', '/dav/linkdir/new.txt', [], 'x')
+	assert dav_status(put) == 403
+	assert !os.exists(os.join_path(f.base, 'new.txt'))
+	mkcol := dav_req(port, 'MKCOL', '/dav/linkdir/newdir', [], '')
+	assert dav_status(mkcol) == 403
+	copy := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/linkdir/copied.txt',
+	], '')
+	assert dav_status(copy) == 403
+	del := dav_req(port, 'DELETE', '/dav/linkdir/secret.txt', [], '')
+	assert dav_status(del) == 403
+	assert os.exists(os.join_path(f.base, 'secret.txt'))
+
+	list := dav_req(port, 'PROPFIND', '/dav/', ['Depth: 1'], '')
+	assert list.contains('<D:href>/dav/linkdir/</D:href>')
+	assert list.contains('HTTP/1.1 403 Forbidden')
+}
+
+fn test_dav_conditions_get_delete_copy_move() {
+	f := dav_fixture('conditions')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	got := dav_req(port, 'GET', '/dav/index.txt', [], '')
+	assert dav_status(got) == 200
+	etag := dav_header(got, 'ETag')
+	assert etag != ''
+
+	not_modified := dav_req(port, 'GET', '/dav/index.txt', ['If-None-Match: ${etag}'],
+		'')
+	assert dav_status(not_modified) == 304
+	assert not_modified.ends_with('\r\n\r\n')
+
+	stale_get := dav_req(port, 'GET', '/dav/index.txt', ['If-Match: "stale"'], '')
+	assert dav_status(stale_get) == 412
+
+	del_stale := dav_req(port, 'DELETE', '/dav/index.txt', ['If-Match: "stale"'], '')
+	assert dav_status(del_stale) == 412
+	assert os.exists(os.join_path(f.root, 'index.txt'))
+
+	del_ius := dav_req(port, 'DELETE', '/dav/index.txt', [
+		'If-Unmodified-Since: Wed, 21 Oct 2015 07:28:00 GMT',
+	], '')
+	assert dav_status(del_ius) == 412
+	assert os.exists(os.join_path(f.root, 'index.txt'))
+
+	copy_stale := dav_req(port, 'COPY', '/dav/index.txt', [
+		'Destination: /dav/cond-copy.txt',
+		'If-Match: "stale"',
+	], '')
+	assert dav_status(copy_stale) == 412
+	assert !os.exists(os.join_path(f.root, 'cond-copy.txt'))
+
+	move_star := dav_req(port, 'MOVE', '/dav/index.txt', [
+		'Destination: /dav/cond-move.txt',
+		'If-None-Match: *',
+	], '')
+	assert dav_status(move_star) == 412
+	assert os.exists(os.join_path(f.root, 'index.txt'))
+	assert !os.exists(os.join_path(f.root, 'cond-move.txt'))
+
+	del_ok := dav_req(port, 'DELETE', '/dav/index.txt', ['If-Match: ${etag}'], '')
+	assert dav_status(del_ok) == 204
+	assert !os.exists(os.join_path(f.root, 'index.txt'))
+}
+
+fn test_dav_etag_inode() {
+	f := dav_fixture('etag_inode')
+	path := os.join_path(f.root, 'ino.txt')
+	os.write_file(path, 'abcd') or { panic('write: ${err}') }
+	st := os.stat(path)!
+
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+	})
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	first := dav_req(port, 'GET', '/dav/ino.txt', [], '')
+	assert dav_status(first) == 200
+	etag1 := dav_header(first, 'ETag')
+	assert etag1 != ''
+
+	assert dav_status(dav_req(port, 'PUT', '/dav/ino.txt', [], 'abcd')) == 204
+	os.utime(path, int(st.atime), int(st.mtime))!
+
+	second := dav_req(port, 'GET', '/dav/ino.txt', [], '')
+	assert dav_status(second) == 200
+	etag2 := dav_header(second, 'ETag')
+	assert etag2 != ''
+	assert etag1 != etag2
+	assert etag2.replace('"', '').split('-').len >= 3
 }
