@@ -128,4 +128,63 @@ vrtic -name vrtinfo-12345 [-timeout 2000]
 
 列表结果（`threads`、`fibers`、`caps` 的 `cmds`）以纯 ASCII 表格显示；其它结果仍打印原始 JSON。
 
+## C++11 客户端
+
+`client.v` 有一个 C++11 移植，文件与 V 版放在同一目录：
+
+```text
+vrtinfo/
+├── client.hpp
+├── client.cpp
+├── client_demo.cpp
+└── Makefile
+```
+
+直接链接 `touse/ntipc` 的 C 库和 `touse/3rdparty/cJSON`，不重写传输层。
+
+API：
+
+```cpp
+#include "client.hpp"
+
+vrtinfo::Client cli = vrtinfo::Client::connect("vrtinfo-demo", 2000);
+vrtinfo::Reply r = cli.request("1", "ping");
+if (r.ok) {
+    std::cout << r.data << "\n";
+} else {
+    std::cerr << "err(" << r.err_code << "): " << r.err_msg << "\n";
+}
+```
+
+- `Client` 只可移动，析构自动关闭连接。
+- 失败抛 `vrtinfo::Error`（继承 `std::runtime_error`）。
+- 可复用同一连接连续 `request()`；单次响应等待上限 30 秒。
+- 不移植交互式 `vrtic`，只提供 `Client` 和命令行 demo。
+- Windows 分支使用 `pipe_windows.c` + `advapi32`，与 ntipc 一致；本机只实测了 Linux。
+
+构建：
+
+```sh
+make -C touse/vrtinfo
+```
+
+命令行：
+
+```sh
+./vrtinfo_client -name vrtinfo-demo [-timeout 2000] <cmd> [args-json]
+```
+
+输出：
+
+```text
+ok: <data>
+err(<code>): <msg>
+```
+
+清理：
+
+```sh
+make -C touse/vrtinfo clean
+```
+
 注意：导入 `vcp.gc` 会影响进程级 BDWGC 参数；导入 `vcp.yco` 会链接 corona 运行库。
