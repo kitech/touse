@@ -1,0 +1,63 @@
+{
+	# Haddyfile example. Run with:
+	#   v -skip-running haddy.vsh
+	#   ./haddy http/examples/Haddyfile
+	admin 127.0.0.1:2019
+	admin_token change-me
+}
+
+127.0.0.1:8080 {
+	host localhost
+
+	# Server-rendered file manager (HTML 4.01, works in NetSurf).
+	route /files/* {
+		filemanager {
+			root ./public
+			title "Haddy Files"
+			allow_upload
+			max_edit_size 1048576
+			max_upload_size 8388608
+			auth_user admin
+			auth_pass change-me
+		}
+	}
+
+	# Plain static files.
+	route /static/* {
+		static {
+			root ./public
+			index index.html
+			listing
+		}
+	}
+
+	# Reverse proxy to a local HTTP service. Upstreams must be http://.
+	route /api/* {
+		proxy {
+			upstream http://127.0.0.1:9000
+			strip_prefix /api
+			timeout_ms 30000
+		}
+	}
+
+	route /old/* {
+		redirect {
+			to "https://example.com{uri}"
+			status 301
+		}
+	}
+
+	route /health {
+		health {
+			body "ok\n"
+		}
+	}
+
+	route /* {
+		respond {
+			status 200
+			header Content-Type text/plain
+			body "haddy example\n"
+		}
+	}
+}

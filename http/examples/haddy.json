@@ -1,0 +1,70 @@
+{
+	"admin": {
+		"enabled": true,
+		"listen": "127.0.0.1:2019",
+		"token": "change-me"
+	},
+	"sites": [
+		{
+			"listen": "127.0.0.1:8080",
+			"hosts": ["localhost"],
+			"routes": [
+				{
+					"match": { "path": "/files/*" },
+					"handler": {
+						"type": "filemanager",
+						"root": "./public",
+						"title": "Haddy Files",
+						"allow_upload": true,
+						"max_edit_size": 1048576,
+						"max_upload_size": 8388608,
+						"auth_user": "admin",
+						"auth_pass": "change-me"
+					}
+				},
+				{
+					"match": { "path": "/static/*" },
+					"handler": {
+						"type": "static",
+						"root": "./public",
+						"index": "index.html",
+						"listing": true
+					}
+				},
+				{
+					"match": { "path": "/api/*" },
+					"handler": {
+						"type": "proxy",
+						"upstream": "http://127.0.0.1:9000",
+						"strip_prefix": "/api",
+						"timeout_ms": 30000
+					}
+				},
+				{
+					"match": { "path": "/old/*" },
+					"handler": {
+						"type": "redirect",
+						"to": "https://example.com{uri}",
+						"status": 301
+					}
+				},
+				{
+					"match": { "path": "/health", "methods": ["GET"] },
+					"handler": {
+						"type": "health",
+						"body": "ok\n"
+					}
+				},
+				{
+					"match": { "path": "/*" },
+					"handler": {
+						"type": "respond",
+						"status": 200,
+						"headers": { "Content-Type": "text/plain" },
+						"body": "haddy example\n"
+					}
+				}
+			]
+		}
+	]
+}
