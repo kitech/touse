@@ -708,7 +708,7 @@ fn test_dav_auth() {
 
 	missing_auth := dav_req(port, 'GET', '/dav/index.txt', [], '')
 	assert dav_status(missing_auth) == 401
-	assert dav_header(missing_auth, 'WWW-Authenticate') == 'Basic realm="touse-dav"'
+	assert dav_header(missing_auth, 'WWW-Authenticate') == 'Basic realm="touse-dav", Bearer realm="touse-dav"'
 
 	wrong := dav_req(port, 'GET', '/dav/index.txt?x=1&y=2', [
 		dav_basic_header('alice', 'bad'),
@@ -730,6 +730,79 @@ fn test_dav_auth() {
 	put := dav_req(port, 'PUT', '/dav/new.txt', [], 'blocked')
 	assert dav_status(put) == 401
 	assert !os.exists(os.join_path(f.root, 'new.txt'))
+}
+
+fn test_dav_auth_bearer() {
+	f := dav_fixture('auth_bearer')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:   f.root
+		prefix: '/dav'
+		realm:  'bearer-dav'
+		auth:   fn (a AuthOptions) bool {
+			return a.path == '/dav/index.txt' && a.bearer == 'secret-token' && a.user == ''
+				&& a.pass == ''
+		}
+	})!
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	ok := dav_req(port, 'GET', '/dav/index.txt', [
+		'Authorization: Bearer secret-token',
+	], '')
+	assert dav_status(ok) == 200
+	assert ok.ends_with('hello')
+
+	lower := dav_req(port, 'GET', '/dav/index.txt', [
+		'Authorization: bearer secret-token',
+	], '')
+	assert dav_status(lower) == 200
+
+	wrong := dav_req(port, 'GET', '/dav/index.txt', [
+		'Authorization: Bearer wrong',
+	], '')
+	assert dav_status(wrong) == 401
+	assert dav_header(wrong, 'WWW-Authenticate') == 'Basic realm="bearer-dav", Bearer realm="bearer-dav"'
+
+	missing := dav_req(port, 'GET', '/dav/index.txt', [], '')
+	assert dav_status(missing) == 401
+	assert dav_header(missing, 'WWW-Authenticate') == 'Basic realm="bearer-dav", Bearer realm="bearer-dav"'
+}
+
+fn test_dav_auth_challenges() {
+	assert dav_challenge_header('DAV', true, true) == 'Basic realm="DAV", Bearer realm="DAV"'
+	assert dav_challenge_header('DAV', true, false) == 'Basic realm="DAV"'
+	assert dav_challenge_header('DAV', false, true) == 'Bearer realm="DAV"'
+	assert dav_challenge_header('DAV', false, false) == ''
+
+	f := dav_fixture('auth_challenges')
+	mut server := new_server(dav_base_config())
+	server.dav(DavOptions{
+		root:             f.root
+		prefix:           '/dav'
+		realm:            'none-dav'
+		basic_challenge:  false
+		bearer_challenge: false
+		auth:             fn (a AuthOptions) bool {
+			return false
+		}
+	})!
+	server.listen()!
+	port := server.bound_port()!
+	worker := spawn server.run()
+	defer {
+		server.stop()
+		worker.wait() or {}
+	}
+
+	resp := dav_req(port, 'OPTIONS', '/dav/', [], '')
+	assert dav_status(resp) == 401
+	assert dav_header(resp, 'WWW-Authenticate') == ''
 }
 
 fn test_dav_auth_headers() {
@@ -825,7 +898,7 @@ fn test_dav_auth_realm_escaping() {
 
 	resp := dav_req(port, 'OPTIONS', '/dav/', [], '')
 	assert dav_status(resp) == 401
-	assert dav_header(resp, 'WWW-Authenticate') == 'Basic realm="touse\\"dav\\\\x"'
+	assert dav_header(resp, 'WWW-Authenticate') == 'Basic realm="touse\\"dav\\\\x", Bearer realm="touse\\"dav\\\\x"'
 }
 
 const dav_test_ns = 'urn:touse:dav-test'
@@ -1081,6 +1154,7 @@ fn test_dav_destination_auth() {
 		'Destination: /dav/auth-dst.txt',
 	], '')
 	assert dav_status(denied) == 401
+	assert dav_header(denied, 'WWW-Authenticate') == 'Basic realm="DAV", Bearer realm="DAV"'
 	assert !os.exists(os.join_path(f.root, 'auth-dst.txt'))
 }
 

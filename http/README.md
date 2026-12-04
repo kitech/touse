@@ -156,6 +156,10 @@ server.dav(http.DavOptions{
 			&& a.query.contains('sig=valid') {
 			return true
 		}
+		// Bearer token
+		if a.bearer == 'secret-token' {
+			return true
+		}
 		// 回退到 Basic
 		return a.user == 'alice' && a.pass == 'secret'
 	}
@@ -168,6 +172,7 @@ server.dav(http.DavOptions{
 |---|---|---|
 | `user` | `string` | Basic 用户名；无凭据、非 Basic、解析失败时为空 |
 | `pass` | `string` | Basic 密码；按第一个 `:` 切分，密码可含 `:`；无凭据时为空 |
+| `bearer` | `string` | 原始 Bearer token；非 Bearer、缺少或 token 为空时为空 |
 | `path` | `string` | 百分号解码并规范化后的路径，不含 query；保留前导 `/`，去掉末尾 `/`（挂载根为 `/`） |
 | `query` | `string` | `?` 之后的原始内容，不含 `?`，不做百分号解码 |
 | `ip` | `string` | 直连对端 IP，不含端口 |
@@ -181,16 +186,26 @@ server.dav(http.DavOptions{
 `headers` 是副本，回调中修改它不会影响本次 DAV 处理；因为包含 `Authorization` / `Cookie`，
 不要把整个 map 原样写入日志。
 
+`bearer` 是 `Authorization: Bearer` 后的原始 token，不解析 JWT，也不校验签名；由回调决定是否接受。
+
 行为：
 
 - 未配置 `auth`：行为与之前完全一致。
 - 配置 `auth`：所有 DAV 请求（含 `OPTIONS`）都会调用回调。
 - `COPY` / `MOVE` 会额外用 `Destination` 的规范化路径再调用一次回调；任一目标被拒绝都返回 `401`，
   且不会读写目标。`headers` 快照保持不变，第二次调用的 `path` 是目标路径，`query` 为空。
-- 没有 `Authorization` 时 `user` / `pass` 为空，仍会调用回调，便于 Cookie / IP / 路径认证。
-- 回调返回 `false` → `401` + `WWW-Authenticate: Basic realm="<realm>"`，不执行任何 DAV 方法。
+- 没有 `Authorization` 时 `user` / `pass` / `bearer` 为空，仍会调用回调，便于 Cookie / IP / 路径认证。
+- 回调返回 `false` → `401`，不执行任何 DAV 方法。
+- `basic_challenge` 默认 `true`，`bearer_challenge` 默认 `true`；`401` 的 `WWW-Authenticate` 按开关组合：
+  - 都开启：`Basic realm="<realm>", Bearer realm="<realm>"`
+  - 只开 `basic_challenge`：`Basic realm="<realm>"`
+  - 只开 `bearer_challenge`：`Bearer realm="<realm>"`
+  - 都关闭：不发送 `WWW-Authenticate`
+
+> 升级提示：默认会同时发送 Basic 和 Bearer challenge；需要保持旧的仅 Basic 行为时设置 `bearer_challenge: false`。
+
 - `realm` 默认 `DAV`；响应头中的 `"` 和 `\` 会转义。
-- 不内置用户库、限速、审计或 `basic_challenge` 开关。
+- 不内置用户库、限速、审计；认证逻辑由回调负责。
 
 `path` 与 DAV handler 使用同一套规范化规则，避免 `.`、重复 `/` 和尾斜杠差异绕过允许/拒绝规则：
 
@@ -211,6 +226,7 @@ server.dav(http.DavOptions{
 安全边界：
 
 - Basic 凭据是明文，**只有套在 TLS 后面才有意义**。
+- Bearer token 和 Basic 凭据一样是明文凭据，必须走 TLS，不要写入日志。
 - `via_proxy`、`ua`、`ref` 都可被客户端伪造；信任边界应由前置代理保证。
 - `ip` / `port` 是直连对端地址，不是 `X-Forwarded-For` 中的客户端地址。
 - 密码比较、登录限速、审计由使用端负责；长期密码建议使用常量时间比较。

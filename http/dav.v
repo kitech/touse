@@ -14,6 +14,7 @@ pub struct AuthOptions {
 pub:
 	user      string // Basic username; empty without valid credentials
 	pass      string // Basic password; empty without valid credentials
+	bearer    string // raw Bearer token; empty when not a Bearer request
 	path      string // decoded and cleaned request path, without query
 	query     string // raw query string, without '?'
 	ip        string // direct peer IP, without port
@@ -33,10 +34,12 @@ pub type DavAuthHook = fn (auth AuthOptions) bool
 // DavOptions configures a WebDAV class 1 handler over a local directory.
 pub struct DavOptions {
 pub:
-	root   string
-	prefix string = '/'
-	auth   ?DavAuthHook
-	realm  string = 'DAV'
+	root             string
+	prefix           string = '/'
+	auth             ?DavAuthHook
+	realm            string = 'DAV'
+	basic_challenge  bool   = true
+	bearer_challenge bool   = true
 }
 
 // dav_handler returns a Handler serving opts.root under opts.prefix.
@@ -84,13 +87,13 @@ fn serve_dav(opts DavOptions, mut req Request, mut res Response) {
 	res.header('Cache-Control', 'no-cache')
 	if auth := opts.auth {
 		if !auth(dav_auth_options(req)) {
-			dav_unauthorized(opts.realm, mut res)
+			dav_unauthorized(opts, mut res)
 			return
 		}
 		if req.method == 'COPY' || req.method == 'MOVE' {
 			if dest_path := dav_destination_auth_path(req) {
 				if !auth(dav_auth_options_for(req, dest_path, '')) {
-					dav_unauthorized(opts.realm, mut res)
+					dav_unauthorized(opts, mut res)
 					return
 				}
 			}
@@ -123,10 +126,12 @@ fn dav_auth_options(req &Request) AuthOptions {
 
 fn dav_auth_options_for(req &Request, path string, query string) AuthOptions {
 	user, pass := dav_basic_credentials(req)
+	bearer := dav_bearer_token(req)
 	ip, port := dav_remote_addr(req.remote)
 	return AuthOptions{
 		user:      user
 		pass:      pass
+		bearer:    bearer
 		path:      path
 		query:     query
 		ip:        ip
@@ -178,6 +183,18 @@ fn dav_basic_credentials(req &Request) (string, string) {
 	return text[..colon], text[colon + 1..]
 }
 
+fn dav_bearer_token(req &Request) string {
+	value := (req.header('authorization') or { '' }).trim_space()
+	space := value.index_u8(` `)
+	if space <= 0 {
+		return ''
+	}
+	if value[..space].to_lower() != 'bearer' {
+		return ''
+	}
+	return value[space + 1..].trim_space()
+}
+
 fn dav_remote_addr(remote string) (string, int) {
 	s := remote.trim_space()
 	if s == '' {
@@ -215,10 +232,24 @@ fn dav_via_proxy(req &Request) bool {
 	return false
 }
 
-fn dav_unauthorized(realm string, mut res Response) {
-	res.set_status(401)
+fn dav_challenge_header(realm string, basic_challenge bool, bearer_challenge bool) string {
 	escaped := realm.replace('\\', '\\\\').replace('"', '\\"')
-	res.header('WWW-Authenticate', 'Basic realm="${escaped}"')
+	mut out := []string{}
+	if basic_challenge {
+		out << 'Basic realm="${escaped}"'
+	}
+	if bearer_challenge {
+		out << 'Bearer realm="${escaped}"'
+	}
+	return out.join(', ')
+}
+
+fn dav_unauthorized(opts DavOptions, mut res Response) {
+	res.set_status(401)
+	challenge := dav_challenge_header(opts.realm, opts.basic_challenge, opts.bearer_challenge)
+	if challenge != '' {
+		res.header('WWW-Authenticate', challenge)
+	}
 	res.text('unauthorized\n')
 }
 
