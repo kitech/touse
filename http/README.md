@@ -103,6 +103,66 @@ server.mount('/assets', static_handler(StaticOptions{
 }))
 ```
 
+## 文件管理器
+
+`filemanager_handler` 提供一个嵌入式、服务端渲染的文件管理器，面向 NetSurf 等简单
+浏览器：HTML 4.01 + CSS 2.1 子集，默认零 JavaScript，所有操作通过表单完成。
+
+```v
+server.filemanager(http.FileManagerOptions{
+	root:             './data'
+	prefix:           '/files'
+	title:            'Files'
+	read_only:        false
+	allow_upload:     true
+	max_edit_size:    1024 * 1024
+	max_upload_size:  8 * 1024 * 1024
+	realm:            'File Manager'
+})!
+```
+
+也可以直接挂载：
+
+```v
+server.mount('/files', http.filemanager_handler(http.FileManagerOptions{
+	root:   './data'
+	prefix: '/files'
+}))
+```
+
+- 功能：目录列表、下载（`Content-Disposition: attachment`）、新建目录/文件、
+  查看/编辑/保存文本、上传、删除、重命名；支持 `application/x-www-form-urlencoded`
+  与 `multipart/form-data`。
+- 安全：每次页面带 CSRF token（Cookie + hidden field，也接受 `X-CSRF-Token`）；
+  路径规范化并校验 `realpath`  containment，拒绝 `..`、`%00`、反斜杠和符号链接逃逸；
+  编辑/上传有独立大小上限；写入使用同目录临时文件 + `rename` 原子替换；默认不覆盖
+  已存在文件。
+- `read_only: true` 隐藏并拒绝所有写操作；`allow_upload: false` 隐藏上传表单。
+- 认证：`FileManagerOptions.auth` 是可选回调；也可以使用 Haddy 的静态认证包裹。
+
+## 认证辅助
+
+`http/auth.v` 提供 DAV / 文件管理器 / Haddy 共用的认证结构：
+
+```v
+pub struct AuthOptions {
+pub:
+	user, pass, bearer, path, query, ip, cookie, ua, ref string
+	port      int
+	via_proxy bool
+	headers   map[string]string
+}
+
+pub type AuthHook = fn (auth AuthOptions) bool
+
+pub fn auth_options(req &Request) AuthOptions
+pub fn auth_unauthorized(realm string, basic bool, bearer bool, mut res Response)
+pub fn auth_challenge_header(realm string, basic bool, bearer bool) string
+```
+
+`auth_options()` 解析 Basic/Bearer、客户端地址、Cookie 与常用代理头；`auth_unauthorized()`
+按开关生成 `WWW-Authenticate` 并写 `401`。具体用户库、限速和审计仍由调用方负责。
+
 ## WebDAV
 
 `server.dav()` 在挂载前缀下提供 **WebDAV class 1** 读写能力（含 dead properties），后端是本地目录：
@@ -481,12 +541,57 @@ mut server := http.new_server(http.Config{
 - HTTP/1.1 缺少 `Host` 头返回 `400`。
 - 响应始终 `Connection: close`，一个连接只处理一个请求。
 
+## Haddy 启动器
+
+`touse.http.haddy` 是一个 Caddy 风格的多站点启动器，用一份 Haddyfile 或 JSON 配置
+组合多个站点、路由和内置 handler，并提供管理 API 与热重载。完整文档见
+[`http/haddy/README.md`](haddy/README.md)。
+
+```bash
+v -skip-running haddy.vsh
+./haddy http/examples/Haddyfile
+```
+
+最小 Haddyfile：
+
+```text
+{
+	admin 127.0.0.1:2019
+	admin_token change-me
+}
+
+127.0.0.1:8080 {
+	route /files/* {
+		filemanager {
+			root ./public
+		}
+	}
+	route /api/* {
+		proxy {
+			upstream http://127.0.0.1:9000
+			strip_prefix /api
+		}
+	}
+	route /* {
+		respond {
+			body "hello\n"
+		}
+	}
+}
+```
+
+内置 handler：`static`、`dav`、`filemanager`、`proxy`、`redirect`、`respond`、`health`。
+代理只支持 `http://` upstream，直接使用 `net` 的 TCP 实现 HTTP/1.1，不导入
+`net.http`。管理 API 默认在 `127.0.0.1:2019`，提供 `GET /health`、`GET /status`、
+`GET /config`、`POST /load`、`POST /reload`；非 loopback 监听必须配置 token。
+
 ## 构建与测试
 
 ```bash
 v fmt -verify http
-v test ./http
+v test ./http ./http/haddy
 v -o /tmp/touse_http_example http/example
+v -skip-running haddy.vsh
 ```
 
 WebDAV 需要系统 libexpat 开发包（如 Debian/Ubuntu 的 `libexpat1-dev`）；没有 expat 时
@@ -501,12 +606,26 @@ http/
 ├── response.v             # Response
 ├── socket.v               # 跨平台 C socket 封装
 ├── server.v               # Server / 路由 / accept 循环 / on_accept
+├── auth.v                 # AuthOptions / AuthHook / 401 challenge
 ├── static.v               # 静态文件 / 目录列表 / Range / 条件请求
+├── filemanager.v          # 嵌入式文件管理器（HTML 4.01 + CSS 2.1，无 JS）
 ├── dav.v                  # WebDAV 方法 / 路由 / Destination / COPY / MOVE
 ├── dav_xml.v              # PROPFIND / PROPPATCH 解析、dead properties 与 multistatus 输出
 ├── dav_test.v             # WebDAV 测试
+├── filemanager_test.v     # 文件管理器测试
 ├── http_test.v            # 测试
+├── haddy.vsh              # -> ../haddy.vsh（Haddy 入口）
 ├── example/main.v         # 示例
+├── examples/              # Haddyfile / haddy.json / public 示例
+├── haddy/                 # 多站点启动器模块（详见 haddy/README.md）
+│   ├── config.v
+│   ├── haddyfile.v
+│   ├── match.v
+│   ├── handlers.v
+│   ├── proxy.v
+│   ├── launcher.v
+│   ├── admin.v
+│   └── haddy_test.v
 └── thirdparty/picohttpparser/
     ├── picohttpparser.c   # 原样复制
     ├── picohttpparser.h   # 原样复制
