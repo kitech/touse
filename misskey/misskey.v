@@ -7,6 +7,7 @@ $if android {
 }
 
 #flag -I@DIR/src
+#flag -I@DIR/../3rdparty
 #flag @DIR/src/misskey_client.o
 #flag -lcurl
 

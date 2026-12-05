@@ -7,13 +7,13 @@ import vcp.tcchf
 //#flag @DIR/opendal_dyn.o
 #include <@DIR/opendal_dyn.c>
 
-fn C.opendal_dyn_libok() int
+fn C.opendal_libok() int
 fn C.opendal_dyn_init(path &char) int
 fn C.opendal_dyn_has_symbol(name &char) int
 fn C.opendal_dyn_cleanup()
 
 pub fn libok() bool {
-	return C.opendal_dyn_libok() != 0
+	return C.opendal_libok() != 0
 }
 
 pub fn dyn_init(path string) int {
