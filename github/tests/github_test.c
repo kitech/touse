@@ -27,7 +27,10 @@
 
 #include <inttypes.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 #include "unity.h"
 #include "../github.h"
@@ -40,6 +43,31 @@ setUp(void)
 void
 tearDown(void)
 {
+}
+
+static void
+get_test_repo(char *owner, size_t owner_size, char *repo, size_t repo_size)
+{
+    char *full = getenv("GITHUB_REPOSITORY");
+    char *test_owner = getenv("GITHUB_TEST_OWNER");
+    char *test_repo = getenv("GITHUB_TEST_REPO");
+
+    owner[0] = '\0';
+    repo[0] = '\0';
+
+    if (test_owner != NULL && test_repo != NULL) {
+        snprintf(owner, owner_size, "%s", test_owner);
+        snprintf(repo, repo_size, "%s", test_repo);
+        return;
+    }
+
+    if (full != NULL) {
+        char *slash = strchr(full, '/');
+        if (slash != NULL) {
+            snprintf(owner, owner_size, "%.*s", (int)(slash - full), full);
+            snprintf(repo, repo_size, "%s", slash + 1);
+        }
+    }
 }
 
 void
@@ -208,6 +236,40 @@ void
 test_gh_client_user_followers_list(void)
 {}
 
+void
+test_gh_client_repo_branch_create_orphan(void)
+{
+    char owner[128] = {0};
+    char repo[128] = {0};
+    char branch[64] = {0};
+    int create_code = 0;
+    gh_client_response_t *res = NULL;
+
+    get_test_repo(owner, sizeof(owner), repo, sizeof(repo));
+    if (owner[0] == '\0' || repo[0] == '\0') {
+        printf("GITHUB_REPOSITORY or GITHUB_TEST_OWNER/GITHUB_TEST_REPO not set, skipping\n");
+        return;
+    }
+
+    snprintf(branch, sizeof(branch), "libgithub-orphan-%ld-%d",
+             (long)time(NULL), (int)getpid());
+
+    res = gh_client_repo_branch_create_orphan(owner, repo, branch,
+                                              "libgithub orphan test", NULL);
+    TEST_ASSERT_NOT_NULL(res);
+    create_code = res->resp_code;
+    gh_client_response_free(res);
+
+    if (create_code == 201) {
+        res = gh_client_repo_branch_delete(owner, repo, branch);
+        TEST_ASSERT_NOT_NULL(res);
+        TEST_ASSERT_EQUAL_INT(204, res->resp_code);
+        gh_client_response_free(res);
+    }
+
+    TEST_ASSERT_EQUAL_INT(201, create_code);
+}
+
 int
 main(void)
 {
@@ -243,6 +305,7 @@ main(void)
     RUN_TEST(test_gh_client_user_blocked_list);
     RUN_TEST(test_gh_client_user_blocked_by_id);
     RUN_TEST(test_gh_client_user_followers_list);
+    RUN_TEST(test_gh_client_repo_branch_create_orphan);
 
     gh_client_free();
 

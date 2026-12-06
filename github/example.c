@@ -120,7 +120,7 @@ main(void)
     //     return 1;
     // }
     // printf("%s\n", res->resp);
-    // while (res->next_link != NULL) {
+    // while (res->next_link[0] != '\0') {
     //     gh_client_req_list_opts_t opts = {
     //         .page_url = res->next_link
     //     };
@@ -322,7 +322,7 @@ main(void)
     // printf("%s\n", res->resp);
     // gh_client_response_free(res);
 
-    // res = gh_client_user_blocked_list();
+    // res = gh_client_user_blocked_list(NULL);
     // if (res->err_msg != NULL) {
     //     printf("%s\n", res->err_msg);
     //     gh_client_response_free(res);
@@ -501,6 +501,33 @@ main(void)
     // printf("%s\n", res->resp);
     // gh_client_response_free(res);
 
+    // Git Data API examples (uncomment and fill in values to try them).
+    // res = gh_client_repo_git_blob_get("briandowns", "spinner", "<blob-sha>");
+    // res = gh_client_repo_git_tree_get("briandowns", "spinner", "<tree-sha>", true);
+    // res = gh_client_repo_git_commit_get("briandowns", "spinner", "<commit-sha>");
+    // res = gh_client_repo_git_ref_get("briandowns", "spinner", "heads/master");
+    // res = gh_client_repo_git_ref_matching_list("briandowns", "spinner", "heads/");
+    // res = gh_client_repo_git_ref_update("briandowns", "spinner", "heads/issue-53",
+    //                                     "{\"sha\":\"<commit-sha>\",\"force\":false}");
+    // res = gh_client_repo_git_tag_create("briandowns", "spinner",
+    //                                     "{\"tag\":\"v0.0.1\",\"message\":\"tag\","
+    //                                     "\"object\":\"<commit-sha>\",\"type\":\"commit\"}");
+    // res = gh_client_repo_git_tag_get("briandowns", "spinner", "<tag-sha>");
+    // res = gh_client_repo_branch_create("briandowns", "spinner", "issue-53-2",
+    //                                    "<commit-sha>");
+    // res = gh_client_repo_branch_delete("briandowns", "spinner", "issue-53-2");
+    // res = gh_client_repo_branch_create_orphan("briandowns", "spinner",
+    //                                           "orphan-test", "orphan", NULL);
+    // res = gh_client_repo_create_personal("{\"name\":\"my-new-repo\"}");
+    // res = gh_client_repo_create_from_template("owner", "template",
+    //                                           "{\"name\":\"my-repo\"}");
+    // res = gh_client_repo_pull_request_create("briandowns", "spinner",
+    //     "{\"title\":\"Title\",\"head\":\"issue-53-2\",\"base\":\"master\"}");
+    // res = gh_client_repo_pull_request_update("briandowns", "spinner", 160,
+    //     "{\"title\":\"New title\"}");
+    // res = gh_client_repo_pull_request_files_list("briandowns", "spinner", 160, NULL);
+    // res = gh_client_repo_pull_request_merged_get("briandowns", "spinner", 160);
+    // res = gh_client_repo_pull_request_merge("briandowns", "spinner", 160, NULL);
     gh_client_free();
     
     return 0;

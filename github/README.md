@@ -58,6 +58,8 @@ make example
 - [x] List repositories
 - [x] Retrieve a repository
 - [x] Create repository
+- [x] Create repository for authenticated user
+- [x] Create repository from template
 - [x] Update repository
 - [x] Delete repository
 - [x] List languages in repository
@@ -69,6 +71,25 @@ make example
 - [x] Rename a branch
 - [x] Sync to an upstream
 - [x] Merge a branch
+- [x] Create a branch
+- [x] Delete a branch
+- [x] Create an orphan branch
+
+#### Git Data
+
+- [x] Create a blob
+- [x] Get a blob
+- [x] Create a tree
+- [x] Get a tree
+- [x] Create a commit
+- [x] Get a commit
+- [x] Create a reference
+- [x] Get a reference
+- [x] List matching references
+- [x] Update a reference
+- [x] Delete a reference
+- [x] Create a tag
+- [x] Get a tag
 
 #### Commits
 
@@ -81,11 +102,11 @@ make example
 
 - [x] List pull requests
 - [x] Get a pull request by id
-- [ ] Create a pull request
-- [ ] Update a pull request
-- [ ] List pull request files
-- [ ] Check if pull request has been merged
-- [ ] Merge a pull request
+- [x] Create a pull request
+- [x] Update a pull request
+- [x] List pull request files
+- [x] Check if pull request has been merged
+- [x] Merge a pull request
 - [ ] Update a pull request branch
 
 #### Release
@@ -103,9 +124,9 @@ make example
 
 - [x] List release assets
 - [x] Get a release asset
-- [ ] Update a release asset
-- [ ] Delete a release asset
-- [ ] Upload a release asset
+- [x] Update a release asset
+- [x] Delete a release asset
+- [x] Upload a release asset
 
 #### Stargazers
 
