@@ -67,6 +67,14 @@ struct NetsoConfig {
 	timeout int    = 20
 }
 
+@[params]
+struct CachesoConfig {
+	max     int    = 20
+	sites   string = ''
+	latest  bool   = false
+	timeout int    = 2
+}
+
 struct FetchConfig {
 mut:
 	recursive bool = false
@@ -821,6 +829,31 @@ fn resolve_cache_path(name string) string {
 	}
 }
 
+fn lang_cache_infos() []CacheInfo {
+	mut out := []CacheInfo{}
+	gopm := gopm_cache_root()
+	if gopm != '' {
+		out << CacheInfo{name: 'gopm', path: gopm, kind: 'lang'}
+	}
+	pypi := pip_cache_root()
+	if pypi != '' {
+		out << CacheInfo{name: 'pypi', path: pypi, kind: 'lang'}
+	}
+	jsuv := uv_cache_root()
+	if jsuv != '' {
+		out << CacheInfo{name: 'jsuv', path: jsuv, kind: 'lang'}
+	}
+	rspm := rspm_cache_root()
+	if rspm != '' {
+		out << CacheInfo{name: 'rspm', path: '${rspm}/registry', kind: 'lang'}
+	}
+	jspm := jspm_cache_root()
+	if jspm != '' {
+		out << CacheInfo{name: 'jspm', path: jspm, kind: 'lang'}
+	}
+	return out
+}
+
 fn get_cache_infos() []CacheInfo {
 	mut out := []CacheInfo{}
 	for m in managers {
@@ -835,6 +868,9 @@ fn get_cache_infos() []CacheInfo {
 		out << CacheInfo{name: 'vcpkg-buildtrees', path: '${root}/buildtrees', kind: 'build'}
 		out << CacheInfo{name: 'vcpkg-packages', path: '${root}/packages', kind: 'build'}
 		out << CacheInfo{name: 'vcpkg-downloads', path: dl, kind: 'build'}
+	}
+	for ci in lang_cache_infos() {
+		out << ci
 	}
 	return out
 }
@@ -896,8 +932,15 @@ fn handle_cache_du(args []string) {
 	}
 	mut has_bin := false
 	mut has_build := false
+	mut has_lang := false
 	for ci in targets {
-		if ci.kind == 'build' { has_build = true } else { has_bin = true }
+		if ci.kind == 'build' {
+			has_build = true
+		} else if ci.kind == 'lang' {
+			has_lang = true
+		} else {
+			has_bin = true
+		}
 	}
 	mut total := i64(0)
 	mut total_files := 0
@@ -905,6 +948,8 @@ fn handle_cache_du(args []string) {
 	mut bin_files := 0
 	mut build_bytes := i64(0)
 	mut build_files := 0
+	mut lang_bytes := i64(0)
+	mut lang_files := 0
 	for ci in targets {
 		pad := ' '.repeat(name_w - ci.name.len)
 		if !os.is_dir(ci.path) {
@@ -919,6 +964,9 @@ fn handle_cache_du(args []string) {
 		if ci.kind == 'build' {
 			build_bytes += bytes
 			build_files += files.len
+		} else if ci.kind == 'lang' {
+			lang_bytes += bytes
+			lang_files += files.len
 		} else {
 			bin_bytes += bytes
 			bin_files += files.len
@@ -927,6 +975,9 @@ fn handle_cache_du(args []string) {
 	}
 	if has_bin {
 		println('--- bin 小计: ${human_size(bin_bytes)}  (${bin_files} 个文件) ---')
+	}
+	if has_lang {
+		println('--- lang 小计: ${human_size(lang_bytes)}  (${lang_files} 个文件) ---')
 	}
 	if has_build {
 		println('--- build 小计: ${human_size(build_bytes)}  (${build_files} 个文件) ---')
@@ -2614,12 +2665,13 @@ fn handle_vcpkg_info(query string) string {
 
 fn main() {
 	if os.args.len < 2 {
-		eprintln('用法: zpkg <search|info|netso|list|upable|syncn|addn|deln|upgraden|fetch|files|cache-dir|cache-du|cache-ls> [参数]')
+		eprintln('用法: zpkg <search|info|netso|cacheso|list|upable|syncn|addn|deln|upgraden|fetch|files|cache-dir|cache-du|cache-ls> [参数]')
 		eprintln('')
 		eprintln('子命令:')
 		eprintln('  search <关键词>          在所有包管理器中搜索包（已安装的会在行尾标记 [installed]）')
 		eprintln('  info <包名>              查询包详细信息')
 		eprintln('  netso <关键词>           联网搜索包（默认搜全部 ${manager_names().len} 个源，--max 控制结果数）')
+		eprintln('  cacheso <关键词>         搜索本地包缓存（gopm/pypi/rspm/jspm，默认展开全部版本）')
 		eprintln('  list                     列出已安装的包')
 		eprintln('  upable                   列出已安装的可更新包（默认显示 10 个）')
 		eprintln('  syncn                    模拟同步软件仓库（只显示将要更新的内容，不实际修改系统）')
@@ -2628,9 +2680,9 @@ fn main() {
 		eprintln('  upgraden                 模拟全量更新所有可升级包，预览影响而不实际执行')
 		eprintln('  fetch <包名>             下载包（不安装）')
 		eprintln('  files <包名>             列出包安装的文件')
-		eprintln('  cache-dir [缓存项...]    打印 bin/build 缓存路径')
-		eprintln('  cache-du [缓存项...]     统计 bin/build 缓存目录占用')
-		eprintln('  cache-ls [缓存项...]     列出 bin/build 缓存文件（-m/--max 控制数量）')
+		eprintln('  cache-dir [缓存项...]    打印 bin/build/lang 缓存路径')
+		eprintln('  cache-du [缓存项...]     统计 bin/build/lang 缓存目录占用')
+		eprintln('  cache-ls [缓存项...]     列出 bin/build/lang 缓存文件（-m/--max 控制数量）')
 		eprintln('')
 		eprintln('list 参数:')
 		eprintln('  -s, --sort <mode>        排序方式（默认: natural）')
@@ -2647,6 +2699,12 @@ fn main() {
 		eprintln('      --sites a,b,c        只搜指定源（逗号分隔，默认搜全部 ${manager_names().len} 个源）')
 		eprintln('                           可用源: ${manager_names().join(', ')}')
 		eprintln('      --timeout <秒>       每个请求的超时秒数（默认: 20）')
+		eprintln('')
+		eprintln('cacheso 参数:')
+		eprintln('  -m, --max <N>            每个源最多显示 N 个结果（默认: 20）')
+		eprintln('      --sites a,b,c        只搜指定源（默认: ${local_manager_names().join(', ')}）')
+		eprintln('      --latest             每个包只显示最新版本（默认展开全部缓存版本）')
+		eprintln('      --timeout <秒>       每个源扫描的软超时秒数（默认: 2）')
 		eprintln('')
 		eprintln('deln 参数:')
 		eprintln('  -r, --recursive          模拟递归删除（对 pacman/apt/apk 生效）')
@@ -2673,6 +2731,9 @@ fn main() {
 		eprintln('  zpkg files curl')
 		eprintln('  zpkg netso hello')
 		eprintln('  zpkg netso json --max 5 --sites nix,pypi')
+		eprintln('  zpkg cacheso toml')
+		eprintln('  zpkg cacheso serde --sites rspm')
+		eprintln('  zpkg cacheso requests --latest')
 		eprintln('  zpkg cache-dir')
 		eprintln('  zpkg cache-du pacman')
 		eprintln('  zpkg cache-du vcpkg-buildtrees')
@@ -2687,6 +2748,7 @@ fn main() {
 		'list' { handle_list(rest) }
 		'upable' { handle_upable(rest) }
 		'netso' { handle_netso(rest) }
+		'cacheso' { handle_cacheso(rest) }
 		'syncn' { handle_syncn(rest) }
 		'addn' { handle_addn(rest) }
 		'deln' { handle_deln(rest) }
@@ -2757,7 +2819,7 @@ fn main() {
 			println(summary)
 		}
 		else {
-			eprintln('未知子命令: ${subcmd}，可用: search, info, netso, list, upable, syncn, addn, deln, upgraden, fetch, files')
+			eprintln('未知子命令: ${subcmd}，可用: search, info, netso, cacheso, list, upable, syncn, addn, deln, upgraden, fetch, files')
 			exit(1)
 		}
 	}
@@ -2866,5 +2928,123 @@ fn handle_netso(args []string) {
 	summary := '--- 联网搜索 ${query}: 成功 ${ok_cnt} 个源，失败 ${fail_cnt} 个源，共 ${total} 个结果，总下载 ${format_stats_bytes(total_bytes)}，总耗时 ${format_duration_ms(total_ms)} ---'
 	summary_col := c_cyan_bold(summary)
 	println(summary_col)
+	os.flush()
+}
+
+// ==================== cacheso 子命令 ====================
+
+fn handle_cacheso(args []string) {
+	sanitized := preprocess_max_arg(normalize_args(normalize_netso_args(args)))
+	mut cfg, no_matches := flag.to_struct[CachesoConfig](sanitized, skip: 0, style: .long) or {
+		eprintln('参数错误: ${err}')
+		exit(1)
+	}
+	if cfg.max < -1 {
+		eprintln('无效的 max: ${cfg.max}，必须 >= -1')
+		exit(1)
+	}
+	if cfg.timeout <= 0 {
+		eprintln('无效的 timeout: ${cfg.timeout}，必须 > 0')
+		exit(1)
+	}
+
+	mut query := ''
+	for m in no_matches {
+		if !m.starts_with('-') {
+			query = m
+			break
+		}
+	}
+	if query == '' {
+		eprintln('错误: cacheso 需要一个关键词')
+		eprintln('用法: zpkg cacheso <关键词> [--max N] [--sites a,b,c] [--latest] [--timeout N]')
+		exit(1)
+	}
+
+	mut sites := []string{}
+	if cfg.sites == '' {
+		sites = local_manager_names()
+	} else {
+		valid := local_manager_names()
+		mut seen := map[string]bool{}
+		for part in cfg.sites.split(',') {
+			site := part.trim(' \t')
+			if site == '' || seen[site] {
+				continue
+			}
+			seen[site] = true
+			if site !in valid {
+				eprintln('错误: 未知缓存源 ${site}，可用: ${valid.join(', ')}')
+				exit(1)
+			}
+			sites << site
+		}
+	}
+
+	opts := LocalSearchOptions{
+		latest: cfg.latest
+		deadline_ms: i64(cfg.timeout) * 1000
+	}
+	mut total := 0
+	mut ok_cnt := 0
+	mut fail_cnt := 0
+	mut scanned_total := 0
+	mut total_ms := i64(0)
+	mut truncated_any := false
+	for site in sites {
+		println('')
+		title := '========== [cache] [${site}] =========='
+		println(c_cyan_bold(title))
+		r := search_local(site, query, cfg.max, opts) or {
+			fail_cnt++
+			eprintln(c_yellow('  错误: ${err}'))
+			os.flush()
+			continue
+		}
+		ok_cnt++
+		total += r.items.len
+		scanned_total += r.scanned
+		total_ms += r.duration_ms
+		if r.truncated {
+			truncated_any = true
+		}
+		if r.items.len == 0 {
+			println('  (无结果)')
+		}
+		mut idx := 0
+		for p in r.items {
+			idx++
+			num := c_green('${idx}.')
+			name := c_bright_white_bold(p.name)
+			line := '  ${num} ${name}'
+			if p.version != '' {
+				line += ' ${c_yellow(p.version)}'
+			}
+			if p.desc != '' {
+				line += ' ${c_dim(p.desc)}'
+			}
+			println(line)
+			if p.url != '' {
+				println('    ${c_dim(p.url)}')
+			}
+		}
+		mut stat := '  扫描 ${r.scanned} 项, 命中 ${r.items.len} 个, 耗时 ${format_duration_ms(r.duration_ms)}'
+		if r.truncated {
+			stat += '（已截断，可用 --timeout 增大）'
+		}
+		println(c_dim(stat))
+		os.flush()
+	}
+
+	println('')
+	mut summary := '--- 本地缓存搜索 ${query}: 成功 ${ok_cnt} 个源，失败 ${fail_cnt} 个源，共 ${total} 个结果，扫描 ${scanned_total} 项，总耗时 ${format_duration_ms(total_ms)}'
+	if cfg.latest {
+		summary += '，仅最新版本'
+	}
+	if truncated_any {
+		summary += '，部分源已截断'
+	}
+	summary += ' ---'
+	println(c_cyan_bold(summary))
 	os.flush()
 }
