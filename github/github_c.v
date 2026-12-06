@@ -49,7 +49,7 @@ pub struct RateLimitData {
     remaining  u64
     reset      u64
     used       u64
-    resource   string
+    resource   &char
 }
 
 pub struct ReqListOpts {
@@ -135,11 +135,10 @@ pub struct Response {
     err_msg   &char
     size      usize
     resp_code u16
-    url      &char
-    first_link &char
-    next_link  &char
-    prev_link  &char
-    last_link  &char
+    first_link [2048]char
+    next_link  [2048]char
+    prev_link  [2048]char
+    last_link  [2048]char
     rate_limit &RateLimitData
 }
 
@@ -206,10 +205,6 @@ fn cstring_to_string(cstr &char) string {
 
 fn (r Response) str() string {
     return cstring_to_string(r.resp)
-}
-
-fn (r Response) get_url() string {
-    return cstring_to_string(r.url)
 }
 
 // 去掉curl返回的&前缀

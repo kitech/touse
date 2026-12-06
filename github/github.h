@@ -238,9 +238,11 @@ gh_client_repo_get(const char *owner, const char *repo,
 
 /**
  * Create new repository in the given organization (owner).
+ *
+ * data argument must be JSON and include the "name" field.
  */
 gh_client_response_t*
-gh_client_repo_create(const char *owner, const char *repo, const char *data);
+gh_client_repo_create(const char *owner, const char *data);
 
 /**
  * Update a repository with the given data. The response memory needs to be
@@ -462,7 +464,7 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
  */
 gh_client_response_t*
 gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
-                                    const char *branch, const char *data);
+                                    const char *data);
 
 /**
  * Merge a branch. The response memory needs to be freed by the caller. 

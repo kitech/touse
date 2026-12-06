@@ -37,7 +37,7 @@
 #include "github.h"
 
 #define GH_REQ_JSON_HEADER "Accept: application/vnd.github+json"
-#define GH_REQ_VER_HEADER  "X-GitHub-Api-Version: 2022-11-28"
+#define GH_REQ_VER_HEADER  "X-GitHub-Api-Version: 2026-03-10"
 #define GH_REQ_STAR_HEADER "Accept: application/vnd.github.star+json"
 
 // the GitHub API requires a user agent to be set so we 
@@ -92,6 +92,16 @@ gh_client_set_user_agent(const char *ua)
 {
     memset(user_agent, 0, DEFAULT_USER_AGENT_SIZE);
     strcpy(user_agent, ua);
+}
+
+void
+gh_client_set_verbose(int verbose)
+{
+    if (curl == NULL) {
+        return;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_VERBOSE, verbose ? 1L : 0L);
 }
 
 void
@@ -337,6 +347,7 @@ gh_client_repo_list_by_org_name(const char *owner,
 
         char pp_val[11] = {0};
         sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, "?per_page=");
         strcat(url, pp_val);
     } else if (opts != NULL && opts->page_url != NULL) {
         strcpy(url, opts->page_url);
@@ -392,6 +403,7 @@ gh_client_repo_get(const char *owner, const char *repo,
 
         char pp_val[11] = {0};
         sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, "?per_page=");
         strcat(url, pp_val);
     } else if (opts != NULL && opts->page_url != NULL) {
         strcpy(url, opts->page_url);
@@ -582,6 +594,8 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
     chunk = curl_slist_append(chunk, content_length);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)response);
     
     CURLcode res = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
@@ -598,19 +612,13 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
 }
 
 gh_client_response_t*
-gh_client_repo_create(const char *owner, const char *repo, const char *data)
+gh_client_repo_create(const char *owner, const char *data)
 {
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
         response->err_msg = calloc(25, sizeof(char));
         strcpy(response->err_msg, "error: owner arg is NULL");
-        return response;
-    }
-
-    if (repo == NULL) {
-        response->err_msg = calloc(24, sizeof(char));
-        strcpy(response->err_msg, "error: repo arg is NULL");
         return response;
     }
 
@@ -626,11 +634,10 @@ gh_client_repo_create(const char *owner, const char *repo, const char *data)
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
     chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
 
-    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
-    strcat(url, owner);
+    char url[DEFAULT_URL_SIZE] = GH_API_ORGS_URL;
     strcat(url, "/");
-    strcat(url, repo);
-    strcat(url, "/generate");
+    strcat(url, owner);
+    strcat(url, "/repos");
 
     SET_BASIC_CURL_CONFIG;
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
@@ -727,6 +734,7 @@ gh_client_repo_languages_list(const char *owner, const char *repo,
 
         char pp_val[11] = {0};
         sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, "?per_page=");
         strcat(url, pp_val);
     } else if (opts != NULL && opts->page_url != NULL) {
         strcpy(url, opts->page_url);
@@ -1372,38 +1380,41 @@ gh_client_repo_commits_list(const char *owner, const char *repo,
         int first_param_set = 0;
 
         if (opts->sha != NULL) {
-            first_param_set ? strcat(url, "&sha="), strcat(url, opts->sha):
-                strcat(url, "?sha="), strcat(url, opts->sha);           
+            strcat(url, first_param_set ? "&sha=" : "?sha=");
+            strcat(url, opts->sha);
+            first_param_set = 1;
         }
         if (opts->path != NULL) {
-            first_param_set ? strcat(url, "&path="), strcat(url, opts->path):
-                strcat(url, "?path="), strcat(url, opts->path);
+            strcat(url, first_param_set ? "&path=" : "?path=");
+            strcat(url, opts->path);
+            first_param_set = 1;
         }
         if (opts->author != NULL) {
-            first_param_set ? strcat(url, "&author="),
-                strcat(url, opts->author):
-                strcat(url, "?author="), strcat(url, opts->author);
+            strcat(url, first_param_set ? "&author=" : "?author=");
+            strcat(url, opts->author);
+            first_param_set = 1;
         }
         if (opts->committer != NULL) {
-            first_param_set ? strcat(url, "&committer="),
-                strcat(url, opts->committer):
-                strcat(url, "?committer="), strcat(url, opts->committer);
+            strcat(url, first_param_set ? "&committer=" : "?committer=");
+            strcat(url, opts->committer);
+            first_param_set = 1;
         }
         if (opts->since != NULL) {
-            first_param_set ? strcat(url, "&since="), strcat(url, opts->since):
-                strcat(url, "?since="), strcat(url, opts->since);
+            strcat(url, first_param_set ? "&since=" : "?since=");
+            strcat(url, opts->since);
+            first_param_set = 1;
         }
         if (opts->until != NULL) {
-            first_param_set ? strcat(url, "&until="), strcat(url, opts->until):
-                strcat(url, "?until="), strcat(url, opts->until);
+            strcat(url, first_param_set ? "&until=" : "?until=");
+            strcat(url, opts->until);
+            first_param_set = 1;
         }
         if (opts->per_page > 30) {
             char pp_val[11] = {0};
-            first_param_set ? strcat(url, "&per_page="),
-                sprintf(pp_val, "%d", opts->per_page), strcat(url, pp_val):
-                strcat(url, "?per_page="),
-                sprintf(pp_val, "%d", opts->per_page),
-                strcat(url, pp_val);
+            sprintf(pp_val, "%d", opts->per_page);
+            strcat(url, first_param_set ? "&per_page=" : "?per_page=");
+            strcat(url, pp_val);
+            first_param_set = 1;
         }
     }
 
@@ -1715,7 +1726,7 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
 
 gh_client_response_t*
 gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
-                                    const char *branch, const char *data)
+                                    const char *data)
 {
     gh_client_response_t *response = gh_client_response_new();
 
@@ -1747,8 +1758,6 @@ gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
     strcat(url, owner);
     strcat(url, "/");
     strcat(url, repo);
-    strcat(url, "/branches/");
-    strcat(url, branch);
     strcat(url, "/merge-upstream");
 
     SET_BASIC_CURL_CONFIG;
@@ -2285,26 +2294,26 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
 
             uint8_t first_param_set = 0;
 
-            if (opts->state == GH_ITEM_STATE_CLOSED) {
+            // The list pull requests API only accepts open/closed/all.
+            // Merged pull requests are closed, so map MERGED to closed.
+            if (opts->state == GH_ITEM_STATE_CLOSED ||
+                opts->state == GH_ITEM_STATE_MERGED) {
                 strcat(url, "?state=closed");
                 first_param_set = 1;
-            } else if (opts->state == GH_ITEM_STATE_MERGED) {
-                strcat(url, "?state=merged");
-                first_param_set = 1;
             }
-    
+
             // set the list order. api def is desc
             if (opts->order == GH_ORDER_ASC) {
-                first_param_set ? strcat(url, "&direction=asc"):
-                    strcat(url, "?direction=asc");
+                strcat(url, first_param_set ? "&direction=asc" : "?direction=asc");
+                first_param_set = 1;
             }
-    
+
             if (opts->per_page > 30) {
-                first_param_set ? strcat(url, "&per_page=") : strcat(url, "?per_page=");
-    
                 char pp_val[11] = {0};
                 sprintf(pp_val, "%d", opts->per_page);
+                strcat(url, first_param_set ? "&per_page=" : "?per_page=");
                 strcat(url, pp_val);
+                first_param_set = 1;
             }
         }
     } else {
@@ -2331,6 +2340,7 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
                                 const int unsigned id,
                                 const gh_client_pull_req_opts_t *opts)
 {
+    (void)opts;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2360,15 +2370,6 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
     char id_val[11] = {0};
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
-
-    if (opts != NULL) {
-        // set the list state. api def is open
-        if (opts->state == GH_ITEM_STATE_CLOSED) {
-            strcat(url, "?state=closed");
-        } else if (opts->state == GH_ITEM_STATE_MERGED) {
-            strcat(url, "?state=merged");
-        }
-    }
 
     SET_BASIC_CURL_CONFIG;
 
@@ -2685,6 +2686,7 @@ gh_client_user_stars_list(const char *user,
 
         char pp_val[11] = {0};
         sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, "?per_page=");
         strcat(url, pp_val);
     } else if (opts != NULL && opts->page_url != NULL) {
         strcpy(url, opts->page_url);
@@ -2732,6 +2734,7 @@ gh_client_user_repositories_list(const char *user,
 
         char pp_val[11] = {0};
         sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, "?per_page=");
         strcat(url, pp_val);
     } else if (opts != NULL && opts->page_url != NULL) {
         strcpy(url, opts->page_url);
@@ -2774,55 +2777,50 @@ gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts)
         int first_param_set = 0;
 
         if (opts->labels != NULL) {
-            first_param_set ? strcat(url, "&labels="),
-                strcat(url, opts->labels):
-                strcat(url, "?labels="), strcat(url, opts->labels);           
+            strcat(url, first_param_set ? "&labels=" : "?labels=");
+            strcat(url, opts->labels);
+            first_param_set = 1;
         }
         if (opts->since != NULL) {
-            first_param_set ? strcat(url, "&since="), strcat(url, opts->since):
-                strcat(url, "?since="), strcat(url, opts->since);
+            strcat(url, first_param_set ? "&since=" : "?since=");
+            strcat(url, opts->since);
+            first_param_set = 1;
         }
         if (opts->per_page > 30) {
             char pp_val[11] = {0};
-            first_param_set ? strcat(url, "&per_page="),
-                sprintf(pp_val, "%d", opts->per_page), strcat(url, pp_val):
-                strcat(url, "?per_page="),
-                sprintf(pp_val, "%d", opts->per_page),
-                strcat(url, pp_val);
+            sprintf(pp_val, "%d", opts->per_page);
+            strcat(url, first_param_set ? "&per_page=" : "?per_page=");
+            strcat(url, pp_val);
+            first_param_set = 1;
         }
         if (opts->state == GH_ITEM_STATE_CLOSED) {
-            first_param_set ? strcat(url, "&state=closed"):
-                strcat(url, "?state=closed");
+            strcat(url, first_param_set ? "&state=closed" : "?state=closed");
+            first_param_set = 1;
         } else if (opts->state == GH_ITEM_STATE_ALL) {
-            first_param_set ? strcat(url, "?state=all"):
-                strcat(url, "?state=all");
+            strcat(url, first_param_set ? "&state=all" : "?state=all");
+            first_param_set = 1;
         }
 
         if (opts->filter == GH_ISSUE_FILTER_ALL) {
-            first_param_set ? strcat(url, "&filter=all"):
-                strcat(url, "?filter=all");
+            strcat(url, first_param_set ? "&filter=all" : "?filter=all");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_CREATED) {
-            first_param_set ? strcat(url, "?filter=created"):
-                strcat(url, "?filter=created");
+            strcat(url, first_param_set ? "&filter=created" : "?filter=created");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_MENTIONED) {
-            first_param_set ? strcat(url, "?filter=mentioned"):
-                strcat(url, "?filter=mentioned");
+            strcat(url, first_param_set ? "&filter=mentioned" : "?filter=mentioned");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_SUBSCRIBED) {
-            first_param_set ? strcat(url, "?filter=subscribed"):
-                strcat(url, "?filter=subscribed");
+            strcat(url, first_param_set ? "&filter=subscribed" : "?filter=subscribed");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_REPOS) {
-            first_param_set ? strcat(url, "?filter=repos"):
-                strcat(url, "?filter=repos");
-        }
-
-        if (opts->filter == GH_ISSUE_FILTER_ALL) {
-            first_param_set ? strcat(url, "&filter=all"):
-                strcat(url, "?filter=all");
+            strcat(url, first_param_set ? "&filter=repos" : "?filter=repos");
+            first_param_set = 1;
         }
 
         if (opts->order == GH_ORDER_ASC) {
-            first_param_set ? strcat(url, "&direction=asc"):
-                strcat(url, "?direction=asc");
+            strcat(url, first_param_set ? "&direction=asc" : "?direction=asc");
+            first_param_set = 1;
         }
     }
 
@@ -2876,70 +2874,65 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
         int first_param_set = 0;
 
         if (opts->assignee != NULL) {
-            first_param_set ? strcat(url, "&assignee="),
-                strcat(url, opts->assignee):
-                strcat(url, "?assignee="), strcat(url, opts->assignee);           
+            strcat(url, first_param_set ? "&assignee=" : "?assignee=");
+            strcat(url, opts->assignee);
+            first_param_set = 1;
         }
         if (opts->creator != NULL) {
-            first_param_set ? strcat(url, "&creator="),
-                strcat(url, opts->creator):
-                strcat(url, "?creator="), strcat(url, opts->creator);           
+            strcat(url, first_param_set ? "&creator=" : "?creator=");
+            strcat(url, opts->creator);
+            first_param_set = 1;
         }
         if (opts->mention != NULL) {
-            first_param_set ? strcat(url, "&mention="),
-                strcat(url, opts->mention):
-                strcat(url, "?mention="), strcat(url, opts->mention);           
+            strcat(url, first_param_set ? "&mention=" : "?mention=");
+            strcat(url, opts->mention);
+            first_param_set = 1;
         }
         if (opts->labels != NULL) {
-            first_param_set ? strcat(url, "&labels="),
-                strcat(url, opts->labels):
-                strcat(url, "?labels="), strcat(url, opts->labels);           
+            strcat(url, first_param_set ? "&labels=" : "?labels=");
+            strcat(url, opts->labels);
+            first_param_set = 1;
         }
         if (opts->since != NULL) {
-            first_param_set ? strcat(url, "&since="), strcat(url, opts->since):
-                strcat(url, "?since="), strcat(url, opts->since);
+            strcat(url, first_param_set ? "&since=" : "?since=");
+            strcat(url, opts->since);
+            first_param_set = 1;
         }
         if (opts->per_page > 30) {
             char pp_val[11] = {0};
-            first_param_set ? strcat(url, "&per_page="),
-                sprintf(pp_val, "%d", opts->per_page), strcat(url, pp_val):
-                strcat(url, "?per_page="),
-                sprintf(pp_val, "%d", opts->per_page),
-                strcat(url, pp_val);
+            sprintf(pp_val, "%d", opts->per_page);
+            strcat(url, first_param_set ? "&per_page=" : "?per_page=");
+            strcat(url, pp_val);
+            first_param_set = 1;
         }
         if (opts->state == GH_ITEM_STATE_CLOSED) {
-            first_param_set ? strcat(url, "&state=closed"):
-                strcat(url, "?state=closed");
+            strcat(url, first_param_set ? "&state=closed" : "?state=closed");
+            first_param_set = 1;
         } else if (opts->state == GH_ITEM_STATE_ALL) {
-            first_param_set ? strcat(url, "?state=all"):
-                strcat(url, "?state=all");
+            strcat(url, first_param_set ? "&state=all" : "?state=all");
+            first_param_set = 1;
         }
 
         if (opts->filter == GH_ISSUE_FILTER_ALL) {
-            first_param_set ? strcat(url, "&filter=all"):
-                strcat(url, "?filter=all");
+            strcat(url, first_param_set ? "&filter=all" : "?filter=all");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_CREATED) {
-            first_param_set ? strcat(url, "?filter=created"):
-                strcat(url, "?filter=created");
+            strcat(url, first_param_set ? "&filter=created" : "?filter=created");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_MENTIONED) {
-            first_param_set ? strcat(url, "?filter=mentioned"):
-                strcat(url, "?filter=mentioned");
+            strcat(url, first_param_set ? "&filter=mentioned" : "?filter=mentioned");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_SUBSCRIBED) {
-            first_param_set ? strcat(url, "?filter=subscribed"):
-                strcat(url, "?filter=subscribed");
+            strcat(url, first_param_set ? "&filter=subscribed" : "?filter=subscribed");
+            first_param_set = 1;
         } else if (opts->filter == GH_ISSUE_FILTER_REPOS) {
-            first_param_set ? strcat(url, "?filter=repos"):
-                strcat(url, "?filter=repos");
-        }
-
-        if (opts->filter == GH_ISSUE_FILTER_ALL) {
-            first_param_set ? strcat(url, "&filter=all"):
-                strcat(url, "?filter=all");
+            strcat(url, first_param_set ? "&filter=repos" : "?filter=repos");
+            first_param_set = 1;
         }
 
         if (opts->order == GH_ORDER_ASC) {
-            first_param_set ? strcat(url, "&direction=asc"):
-                strcat(url, "?direction=asc");
+            strcat(url, first_param_set ? "&direction=asc" : "?direction=asc");
+            first_param_set = 1;
         }
     }
 
