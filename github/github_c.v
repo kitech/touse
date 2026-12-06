@@ -15,6 +15,22 @@ fn C.gh_client_free(client voidptr)
 fn C.gh_client_set_verbose(client voidptr, verbose int)
 fn C.gh_client_set_timeout(client voidptr, timeout i64)
 fn C.gh_client_response_free(res &Response)
+fn C.gh_client_set_proxy(client voidptr, proxy &char)
+fn C.gh_client_set_no_proxy(client voidptr, no_proxy &char)
+fn C.gh_client_set_proxy_userpwd(client voidptr, userpwd &char)
+fn C.gh_client_set_progress_callback(client voidptr, cb ProgressFn, userdata voidptr)
+fn C.gh_client_clear_progress_callback(client voidptr)
+
+// Streaming download / upload
+fn C.gh_client_download_to_file(client voidptr, url &char, opts voidptr) &Response
+fn C.gh_client_repo_release_asset_download(client voidptr, owner &char, repo &char, id u32, opts voidptr) &Response
+fn C.gh_client_repo_archive_download(client voidptr, owner &char, repo &char, ref &char, format int, opts voidptr) &Response
+fn C.gh_client_repo_git_blob_download(client voidptr, owner &char, repo &char, sha &char, opts voidptr) &Response
+fn C.gh_client_repo_commit_diff_download(client voidptr, owner &char, repo &char, ref &char, opts voidptr) &Response
+fn C.gh_client_repo_commit_patch_download(client voidptr, owner &char, repo &char, ref &char, opts voidptr) &Response
+fn C.gh_client_repo_contents_download(client voidptr, owner &char, repo &char, path &char, ref &char, opts voidptr) &Response
+fn C.gh_client_repo_git_blob_create_from_file(client voidptr, owner &char, repo &char, file_path &char, opts voidptr) &Response
+fn C.gh_client_repo_release_asset_upload_ex(client voidptr, upload_url &char, name &char, label &char, file_path &char, opts voidptr) &Response
 
 // Octocat
 fn C.gh_client_octocat_says(client voidptr) &Response
@@ -222,6 +238,77 @@ pub struct Response {
     prev_link  [2048]char
     last_link  [2048]char
     rate_limit_data &RateLimitData
+    resume_from     i64
+    written         i64
+    aborted_by_user int
+    retry_after_secs int
+}
+
+// 传输进度（与 C 侧 gh_client_progress_t 布局一致）
+pub struct Progress {
+pub:
+    total        i64
+    current      i64
+    offset       i64
+    direction    int
+    total_known  int
+    attempt      int
+    max_attempts int
+}
+
+// 返回 0 继续，非 0 中止
+pub type ProgressFn = fn (p &Progress, userdata voidptr) int
+
+pub struct RetryOpts {
+pub mut:
+    max_attempts  int
+    base_delay_ms int
+    max_delay_ms  int
+}
+
+pub struct DownloadOpts {
+pub mut:
+    dest_path string
+    accept    string
+    resume    int
+    retry     RetryOpts
+}
+
+// 与 C 侧 gh_client_download_opts_t 布局一致
+struct CDownloadOpts {
+    dest_path &char
+    accept    &char
+    resume    int
+    retry     RetryOpts
+}
+
+fn download_opts_to_c(opts &DownloadOpts) CDownloadOpts {
+    return CDownloadOpts{
+        dest_path: &char(opts.dest_path.str)
+        accept: if opts.accept == '' { unsafe { nil } } else { &char(opts.accept.str) }
+        resume: opts.resume
+        retry: opts.retry
+    }
+}
+
+pub struct UploadOpts {
+pub mut:
+    retry RetryOpts
+}
+
+pub fn new_download_opts(dest_path string, resume bool) DownloadOpts {
+    return DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+}
+
+pub fn new_upload_opts(max_attempts int) UploadOpts {
+    return UploadOpts{
+        retry: RetryOpts{
+            max_attempts: max_attempts
+        }
+    }
 }
 
 // GitHub API Release 相关结构体
@@ -294,10 +381,13 @@ mut:
 // 与 C 侧 gh_client_options_t 布局一致
 pub struct ClientOptions {
 pub mut:
-    token      &char
-    user_agent &char
-    verbose    int
-    timeout    i64
+    token         &char
+    user_agent    &char
+    verbose       int
+    timeout       i64
+    proxy         &char
+    no_proxy      &char
+    proxy_userpwd &char
 }
 
 // 创建客户端：token 必填，user_agent 为空时由 C 侧回退默认值
@@ -307,9 +397,32 @@ pub fn new_client(token string, user_agent string) &Client {
         user_agent: &char(user_agent.str)
         verbose: 0
         timeout: 0
+        proxy: unsafe { nil }
+        no_proxy: unsafe { nil }
+        proxy_userpwd: unsafe { nil }
     }
     return &Client{
         ptr: C.gh_client_new(voidptr(&opts))
+    }
+}
+
+// 使用完整选项创建客户端；C 侧会复制所有字符串
+pub fn new_client_with_options(opts &ClientOptions) &Client {
+    return &Client{
+        ptr: C.gh_client_new(voidptr(opts))
+    }
+}
+
+// 初始化一个可修改的 ClientOptions，所有字符串默认为空
+pub fn default_client_options() ClientOptions {
+    return ClientOptions{
+        token: unsafe { nil }
+        user_agent: unsafe { nil }
+        verbose: 0
+        timeout: 0
+        proxy: unsafe { nil }
+        no_proxy: unsafe { nil }
+        proxy_userpwd: unsafe { nil }
     }
 }
 
@@ -328,6 +441,31 @@ pub fn (c &Client) set_timeout(seconds i64) {
     C.gh_client_set_timeout(c.ptr, seconds)
 }
 
+pub fn (c &Client) set_proxy(proxy string) {
+    C.gh_client_set_proxy(c.ptr, &char(proxy.str))
+}
+
+// 恢复 libcurl 的环境变量代理行为
+pub fn (c &Client) clear_proxy() {
+    C.gh_client_set_proxy(c.ptr, unsafe { nil })
+}
+
+pub fn (c &Client) set_no_proxy(no_proxy string) {
+    C.gh_client_set_no_proxy(c.ptr, &char(no_proxy.str))
+}
+
+pub fn (c &Client) set_proxy_userpwd(userpwd string) {
+    C.gh_client_set_proxy_userpwd(c.ptr, &char(userpwd.str))
+}
+
+pub fn (c &Client) set_progress_callback(cb ProgressFn, userdata voidptr) {
+    C.gh_client_set_progress_callback(c.ptr, cb, userdata)
+}
+
+pub fn (c &Client) clear_progress_callback() {
+    C.gh_client_clear_progress_callback(c.ptr)
+}
+
 pub fn (r &Response) freeit() {
     if !isnil(r) {
         C.gh_client_response_free(r)
@@ -336,7 +474,7 @@ pub fn (r &Response) freeit() {
 
 // 是否成功（2xx）
 pub fn (r &Response) ok() bool {
-    if isnil(r) {
+    if isnil(r) || !isnil(r.err_msg) {
         return false
     }
     return r.resp_code >= 200 && r.resp_code < 300
@@ -375,6 +513,37 @@ pub fn (r &Response) str() string {
         return ''
     }
     return cstring_to_string(r.resp)
+}
+
+// 本次传输的起始偏移（续传时 > 0）
+pub fn (r &Response) resumed_from() i64 {
+    if isnil(r) {
+        return 0
+    }
+    return r.resume_from
+}
+
+// 本次实际写入/上传的字节数
+pub fn (r &Response) bytes_written() i64 {
+    if isnil(r) {
+        return 0
+    }
+    return r.written
+}
+
+// 是否被进度回调取消
+pub fn (r &Response) aborted() bool {
+    if isnil(r) {
+        return false
+    }
+    return r.aborted_by_user != 0
+}
+
+pub fn (r &Response) retry_after() int {
+    if isnil(r) {
+        return 0
+    }
+    return r.retry_after_secs
 }
 
 // 去掉curl返回的&前缀
@@ -718,3 +887,77 @@ pub fn (c &Client) codes_of_conduct_list() &Response {
 pub fn (c &Client) code_of_conduct_get_by_key(key string) &Response {
     return C.gh_client_code_of_conduct_get_by_key(c.ptr, &char(key.str))
 }
+
+// 通用流式下载：url 必须是 https://api.github.com/...
+pub fn (c &Client) download_to_file(url string, opts &DownloadOpts) &Response {
+    copts := download_opts_to_c(opts)
+    return C.gh_client_download_to_file(c.ptr, &char(url.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_release_asset_download(owner string, repo string, id u32, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_release_asset_download(c.ptr, &char(owner.str), &char(repo.str), id, voidptr(&copts))
+}
+
+pub fn (c &Client) repo_archive_download(owner string, repo string, ref string, format int, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_archive_download(c.ptr, &char(owner.str), &char(repo.str), &char(ref.str), format, voidptr(&copts))
+}
+
+pub fn (c &Client) repo_git_blob_download(owner string, repo string, sha string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_git_blob_download(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_commit_diff_download(owner string, repo string, ref string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_commit_diff_download(c.ptr, &char(owner.str), &char(repo.str), &char(ref.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_commit_patch_download(owner string, repo string, ref string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_commit_patch_download(c.ptr, &char(owner.str), &char(repo.str), &char(ref.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_contents_download(owner string, repo string, path string, ref string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_contents_download(c.ptr, &char(owner.str), &char(repo.str), &char(path.str), &char(ref.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_release_asset_upload_ex(upload_url string, name string, label string, file_path string, opts &UploadOpts) &Response {
+    return C.gh_client_repo_release_asset_upload_ex(c.ptr, &char(upload_url.str), &char(name.str), &char(label.str), &char(file_path.str), voidptr(opts))
+}
+
+pub fn (c &Client) repo_git_blob_create_from_file(owner string, repo string, file_path string, opts &UploadOpts) &Response {
+    return C.gh_client_repo_git_blob_create_from_file(c.ptr, &char(owner.str), &char(repo.str), &char(file_path.str), voidptr(opts))
+}
+
+// 归档格式，传给 repo_archive_download 的 format 参数
+pub const (
+    archive_tarball = 0
+    archive_zipball = 1
+)

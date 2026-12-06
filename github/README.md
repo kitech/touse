@@ -44,6 +44,113 @@ Clean up after use.
 gh_client_free(client);
 ```
 
+### Proxy
+
+```c
+gh_client_options_t opts = {
+    .token = token,
+    .proxy = "socks5h://127.0.0.1:1080",
+    .no_proxy = "localhost,127.0.0.1",
+    /* .proxy_userpwd = "user:pass", */
+};
+```
+
+* `proxy == NULL` lets libcurl use `http_proxy`, `https_proxy`,
+  `all_proxy`.
+* `proxy == ""` explicitly disables proxying.
+* The proxy URL scheme selects the type (`http://`, `https://`, `socks4://`,
+  `socks5://`, `socks5h://`).
+
+Runtime setters:
+
+```c
+gh_client_set_proxy(client, "http://proxy.example.com:8080");
+gh_client_set_no_proxy(client, "localhost,127.0.0.1");
+gh_client_set_proxy_userpwd(client, "user:pass");
+```
+
+### Progress
+
+```c
+static int
+on_progress(const gh_client_progress_t *p, void *userdata)
+{
+    (void)userdata;
+    if (p->total_known) {
+        fprintf(stderr, "\r%lld/%lld", (long long)p->current,
+                (long long)p->total);
+    }
+    return 0; /* non-zero aborts the transfer */
+}
+
+gh_client_set_progress_callback(client, on_progress, NULL);
+```
+
+* The callback runs on the thread that called the request function.
+* `current` and `total` are absolute and already include resume offsets.
+* `total_known == 0` means the size is not known yet.
+* `attempt` / `max_attempts` identify the current retry.
+* In V, pass a top-level function (closures cannot cross FFI); use `userdata`
+  to carry state.
+
+### Large downloads
+
+```c
+gh_client_download_opts_t dl = {
+    .dest_path = "/tmp/repo.zip",
+    .resume = 1,
+    .retry = { .max_attempts = 3 },
+};
+
+gh_client_response_t *res = gh_client_repo_archive_download(
+    client, "owner", "repo", "main", GH_ARCHIVE_ZIPBALL, &dl);
+```
+
+The generic core accepts any `https://api.github.com/...` URL:
+
+```c
+res = gh_client_download_to_file(client,
+    "https://api.github.com/repos/owner/repo/git/trees/main?recursive=1",
+    &dl);
+```
+
+Convenience wrappers cover release assets, repository archives, raw git
+blobs, commit diffs/patches and raw repository contents. All of them stream
+the body to disk instead of buffering it in memory.
+
+Resume rules:
+
+* `206 Partial Content` appends to the existing file.
+* `200 OK` means the server ignored `Range`; the file is truncated and
+  rewritten from byte 0.
+* `416` with a file already equal to the remote size is treated as complete.
+* Partial files are kept after a failure so a later call can resume.
+
+`response->size` is the final file size. `response->resume_from`,
+`response->bytes_written` and `response->aborted_by_user` describe the
+transfer.
+
+### Streaming uploads
+
+```c
+gh_client_upload_opts_t up = { .retry = { .max_attempts = 3 } };
+gh_client_response_t *res = gh_client_repo_release_asset_upload_ex(
+    client, upload_url, "asset.bin", NULL, "/tmp/asset.bin", &up);
+```
+
+* Files are read through a libcurl read callback; they are not loaded into
+  memory.
+* Retries rewind the file with a seek callback and start again from byte 0.
+* GitHub does not support resumable release asset uploads.
+* `422 already_exists` is not retried. A `502` may leave an empty asset in
+  the `starter` state; delete it before retrying.
+* `gh_client_repo_git_blob_create_from_file(client, owner, repo, path, &up)`
+  streams a local file as base64 for the git blob endpoint. Its upload
+  progress counts the encoded wire bytes (about 33% more than the file).
+
+The library does not impose a size limit. GitHub's own limits still apply
+(release assets under 2 GiB, git blobs/contents up to 100 MiB).
+
 ### Multiple accounts
 
 ```c
@@ -74,6 +181,9 @@ Transport errors (DNS, TLS, timeout, ...) put the curl message into
 HTTP errors (status >= 400) keep the error body in `response->resp` and
 set `response->err_msg` to `HTTP <code>`.
 
+For streaming downloads `response->resp` stays `NULL`; `response->size` is
+the final file size and any failure is reported through `response->err_msg`.
+
 ```c
 gh_client_response_t *res = gh_client_repo_release_by_tag(client, "briandowns", "spinner", "v1.29.16");
 if (!gh_client_response_ok(res)) {
@@ -99,7 +209,65 @@ res.freeit()
 ```
 
 Available methods: `ok()`, `is_err()`, `code()`, `body_size()`, `err()`,
-`str()` and `freeit()`.
+`str()`, `resumed_from()`, `bytes_written()`, `aborted()`, `retry_after()`
+and `freeit()`.
+
+Proxy and progress:
+
+```v
+client.set_proxy('socks5h://127.0.0.1:1080')
+client.set_no_proxy('localhost,127.0.0.1')
+
+fn on_progress(p &github.Progress, userdata voidptr) int {
+    println('${p.current}/${p.total}')
+    return 0
+}
+client.set_progress_callback(on_progress, unsafe { nil })
+```
+
+To set proxy or other options at creation time:
+
+```v
+mut opts := github.default_client_options()
+opts.token = &char(token.str)
+opts.user_agent = &char('my-app'.str)
+opts.proxy = &char('socks5h://127.0.0.1:1080'.str)
+opts.timeout = 30
+client := github.new_client_with_options(&opts)
+```
+
+Streaming download:
+
+```v
+res := client.repo_archive_download('owner', 'repo', 'main',
+    github.archive_zipball, '/tmp/repo.zip', true)
+if res.ok() {
+    println('wrote ${res.body_size()} bytes, resumed from ${res.resumed_from()}')
+}
+res.freeit()
+```
+
+Generic entry point:
+
+```v
+mut dl := github.new_download_opts('/tmp/tree.json', true)
+res := client.download_to_file(
+    'https://api.github.com/repos/owner/repo/git/trees/main?recursive=1',
+    &dl)
+```
+
+Convenience methods are `repo_release_asset_download`,
+`repo_archive_download`, `repo_git_blob_download`,
+`repo_commit_diff_download`, `repo_commit_patch_download` and
+`repo_contents_download`.
+
+Streaming upload:
+
+```v
+mut up := github.new_upload_opts(3)
+res := client.repo_git_blob_create_from_file('owner', 'repo',
+    '/tmp/big.bin', &up)
+```
 
 ## Build shared object
 

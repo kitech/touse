@@ -7,6 +7,20 @@
 
 #include "github.h"
 
+static int
+example_progress(const gh_client_progress_t *progress, void *userdata)
+{
+    (void)userdata;
+
+    if (progress->total_known) {
+        fprintf(stderr, "\r%" PRId64 "/%" PRId64, progress->current,
+                progress->total);
+    } else {
+        fprintf(stderr, "\r%" PRId64, progress->current);
+    }
+
+    return 0; /* non-zero aborts the transfer */
+}
 
 int
 main(void)
@@ -538,6 +552,29 @@ main(void)
     // res = gh_client_repo_pull_request_files_list("briandowns", "spinner", 160, NULL);
     // res = gh_client_repo_pull_request_merged_get("briandowns", "spinner", 160);
     // res = gh_client_repo_pull_request_merge("briandowns", "spinner", 160, NULL);
+
+    // Streaming download / progress / proxy examples (uncomment to use).
+    // gh_client_set_progress_callback(client, example_progress, NULL);
+    // gh_client_set_proxy(client, "http://proxy.example.com:8080");
+    // gh_client_set_no_proxy(client, "localhost,127.0.0.1");
+    // gh_client_download_opts_t dl = {
+    //     .dest_path = "/tmp/archive.zip",
+    //     .resume = 1,
+    //     .retry = { .max_attempts = 3 },
+    // };
+    // res = gh_client_repo_archive_download(client, "briandowns", "spinner",
+    //                                       "master", GH_ARCHIVE_ZIPBALL, &dl);
+    // if (res->err_msg != NULL) {
+    //     printf("%s\n", res->err_msg);
+    // }
+    // printf("bytes: %zu, resumed from: %" PRId64 "\n", res->size,
+    //        res->resume_from);
+    // gh_client_response_free(res);
+    //
+    // gh_client_upload_opts_t up = { .retry = { .max_attempts = 3 } };
+    // res = gh_client_repo_release_asset_upload_ex(client, upload_url,
+    //     "asset.bin", NULL, "/tmp/asset.bin", &up);
+
     gh_client_free(client);
     
     return 0;

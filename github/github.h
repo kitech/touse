@@ -83,6 +83,12 @@ typedef struct {
 
     // rate limit information
     gh_client_rate_limit_data_t *rate_limit_data;
+
+    // download/retry details
+    int64_t resume_from;
+    int64_t bytes_written;
+    int aborted_by_user;
+    int retry_after; /* seconds, parsed from Retry-After */
 } gh_client_response_t;
 
 /**
@@ -101,7 +107,84 @@ typedef struct {
     const char *user_agent;
     int verbose;
     long timeout; /* total request timeout in seconds, 0 uses libcurl default */
+
+    /* Proxy handling.
+     * proxy == NULL  : let libcurl use http_proxy/https_proxy/all_proxy
+     * proxy == ""    : explicitly disable any proxy
+     * proxy == "..." : use this proxy URL (scheme selects the type)
+     */
+    const char *proxy;
+    const char *no_proxy;
+    const char *proxy_userpwd; /* optional "user:password" */
 } gh_client_options_t;
+
+/**
+ * Direction of a transfer reported to the progress callback.
+ */
+enum gh_progress_direction {
+    GH_PROGRESS_DOWNLOAD = 0,
+    GH_PROGRESS_UPLOAD   = 1
+};
+
+/**
+ * Progress snapshot passed to gh_client_progress_cb_t. Offsets are absolute:
+ * for resumed downloads, current/total already include the resume offset.
+ * total_known is 0 until the peer reports a total size.
+ */
+typedef struct {
+    int64_t total;
+    int64_t current;
+    int64_t offset;
+    int direction;
+    int total_known;
+    int attempt;
+    int max_attempts;
+} gh_client_progress_t;
+
+/**
+ * Progress callback. Return 0 to continue, non-zero to abort the transfer.
+ * It runs on the thread that called the request function.
+ */
+typedef int (*gh_client_progress_cb_t)(const gh_client_progress_t *progress,
+                                       void *userdata);
+
+/**
+ * Retry policy. max_attempts includes the first attempt; set it to 1 to
+ * disable retries. A zero-initialized policy, or a NULL options pointer,
+ * selects the defaults (3 attempts).
+ */
+typedef struct {
+    int max_attempts;
+    int base_delay_ms;
+    int max_delay_ms;
+} gh_client_retry_opts_t;
+
+/**
+ * Options for downloading a GitHub API URL to a file.
+ * accept is a media type such as "application/vnd.github.raw+json"; NULL
+ * selects application/vnd.github+json.
+ */
+typedef struct {
+    const char *dest_path;
+    const char *accept;
+    int resume;
+    gh_client_retry_opts_t retry;
+} gh_client_download_opts_t;
+
+/**
+ * Options for streaming uploads.
+ */
+typedef struct {
+    gh_client_retry_opts_t retry;
+} gh_client_upload_opts_t;
+
+/**
+ * Repository archive formats.
+ */
+enum gh_archive_format {
+    GH_ARCHIVE_TARBALL = 0,
+    GH_ARCHIVE_ZIPBALL = 1
+};
 
 /**
  * Contains the states to choose from when listing objects.
@@ -236,13 +319,125 @@ void
 gh_client_set_timeout(gh_client_t *client, long timeout);
 
 /**
+ * Set the proxy URL for this client. NULL restores libcurl's environment
+ * variable handling; an empty string disables proxying.
+ */
+void
+gh_client_set_proxy(gh_client_t *client, const char *proxy);
+
+/**
+ * Set the comma separated list of hosts that bypass the proxy.
+ */
+void
+gh_client_set_no_proxy(gh_client_t *client, const char *no_proxy);
+
+/**
+ * Set proxy credentials as "user:password".
+ */
+void
+gh_client_set_proxy_userpwd(gh_client_t *client, const char *userpwd);
+
+/**
+ * Install a progress callback, or NULL to remove it. The callback runs on
+ * the thread performing the request and must return 0 to continue.
+ */
+void
+gh_client_set_progress_callback(gh_client_t *client,
+                                gh_client_progress_cb_t cb,
+                                void *userdata);
+
+/**
+ * Remove a previously installed progress callback.
+ */
+void
+gh_client_clear_progress_callback(gh_client_t *client);
+
+/**
+ * Download an https://api.github.com/... URL into a file. The body is
+ * streamed to disk, so this works for release assets, raw git blobs,
+ * repository archives, commit diffs and any other large response.
+ */
+gh_client_response_t*
+gh_client_download_to_file(gh_client_t *client, const char *url,
+                           const gh_client_download_opts_t *opts);
+
+/**
+ * Download a release asset (binary content) to a file.
+ */
+gh_client_response_t*
+gh_client_repo_release_asset_download(gh_client_t *client, const char *owner,
+                                      const char *repo, unsigned int asset_id,
+                                      const gh_client_download_opts_t *opts);
+
+/**
+ * Download a repository archive (tarball or zipball) to a file.
+ */
+gh_client_response_t*
+gh_client_repo_archive_download(gh_client_t *client, const char *owner,
+                                const char *repo, const char *ref,
+                                int format,
+                                const gh_client_download_opts_t *opts);
+
+/**
+ * Download the raw bytes of a git blob to a file.
+ */
+gh_client_response_t*
+gh_client_repo_git_blob_download(gh_client_t *client, const char *owner,
+                                 const char *repo, const char *sha,
+                                 const gh_client_download_opts_t *opts);
+
+/**
+ * Download a commit diff to a file.
+ */
+gh_client_response_t*
+gh_client_repo_commit_diff_download(gh_client_t *client, const char *owner,
+                                    const char *repo, const char *ref,
+                                    const gh_client_download_opts_t *opts);
+
+/**
+ * Download a commit patch to a file.
+ */
+gh_client_response_t*
+gh_client_repo_commit_patch_download(gh_client_t *client, const char *owner,
+                                     const char *repo, const char *ref,
+                                     const gh_client_download_opts_t *opts);
+
+/**
+ * Download the raw contents of a repository file to a file.
+ */
+gh_client_response_t*
+gh_client_repo_contents_download(gh_client_t *client, const char *owner,
+                                 const char *repo, const char *path,
+                                 const char *ref,
+                                 const gh_client_download_opts_t *opts);
+
+/**
+ * Stream a local file into a new git blob, base64 encoding it on the fly.
+ */
+gh_client_response_t*
+gh_client_repo_git_blob_create_from_file(gh_client_t *client, const char *owner,
+                                         const char *repo,
+                                         const char *file_path,
+                                         const gh_client_upload_opts_t *opts);
+
+/**
+ * Upload a release asset with an explicit retry policy.
+ */
+gh_client_response_t*
+gh_client_repo_release_asset_upload_ex(gh_client_t *client,
+                                       const char *upload_url,
+                                       const char *name, const char *label,
+                                       const char *file_path,
+                                       const gh_client_upload_opts_t *opts);
+
+/**
  * Free the memory used in the client response.
  */
 void
 gh_client_response_free(gh_client_response_t *res);
 
 /**
- * Return non-zero when the response carries a 2xx status code.
+ * Return non-zero when the response carries a 2xx status code and no error.
  */
 int
 gh_client_response_ok(const gh_client_response_t *response);
