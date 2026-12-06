@@ -35,6 +35,8 @@
 #include "unity.h"
 #include "../github.h"
 
+static gh_client_t *client = NULL;
+
 void
 setUp(void)
 {
@@ -73,13 +75,21 @@ get_test_repo(char *owner, size_t owner_size, char *repo, size_t repo_size)
 void
 test_gh_client_set_user_agent(void)
 {
-    gh_client_set_user_agent("test_user_agent");
+    gh_client_options_t opts = {
+        .token = getenv("GITHUB_TOKEN"),
+        .user_agent = "test_user_agent",
+        .verbose = 0,
+        .timeout = 30,
+    };
+    gh_client_t *temp = gh_client_new(&opts);
+    TEST_ASSERT_NOT_NULL(temp);
+    gh_client_free(temp);
 }
 
 void
 test_gh_client_octocat_says(void)
 {
-    gh_client_response_t *res = gh_client_octocat_says();
+    gh_client_response_t *res = gh_client_octocat_says(client);
 
     TEST_ASSERT_NOT_NULL(res);
 
@@ -89,7 +99,7 @@ test_gh_client_octocat_says(void)
 void
 test_gh_client_res_rate_limit(void)
 {
-    gh_client_response_t *res = gh_client_octocat_says();
+    gh_client_response_t *res = gh_client_octocat_says(client);
 
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_NOT_NULL(res->rate_limit_data);
@@ -104,8 +114,8 @@ test_gh_client_res_rate_limit(void)
 void
 test_gh_client_repo_releases_list_nonpaginated(void)
 {
-    gh_client_response_t *res = gh_client_repo_releases_list("briandowns",
-                                                             "spinner", NULL);
+    gh_client_response_t *res = gh_client_repo_releases_list(client,
+                                                             "briandowns", "spinner", NULL);
 
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_EQUAL_INT((int)strlen(res->next_link), 0);
@@ -116,8 +126,8 @@ test_gh_client_repo_releases_list_nonpaginated(void)
 void
 test_gh_client_repo_releases_list_paginated(void)
 {
-    gh_client_response_t *res = gh_client_repo_releases_list("rancher",
-                                                             "rke2", NULL);
+    gh_client_response_t *res = gh_client_repo_releases_list(client,
+                                                             "rancher", "rke2", NULL);
 
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_NOT_NULL(res->next_link);
@@ -128,8 +138,8 @@ test_gh_client_repo_releases_list_paginated(void)
 void
 test_gh_client_repo_releases_latest(void)
 {
-    gh_client_response_t *res = gh_client_repo_releases_latest("briandowns",
-                                                               "spinner");
+    gh_client_response_t *res = gh_client_repo_releases_latest(client,
+                                                               "briandowns", "spinner");
 
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_EQUAL_INT(200, res->resp_code);
@@ -140,7 +150,8 @@ test_gh_client_repo_releases_latest(void)
 void
 test_gh_client_repo_release_by_id(void)
 {
-    gh_client_response_t *res = gh_client_repo_release_by_tag("briandowns",
+    gh_client_response_t *res = gh_client_repo_release_by_tag(client,
+                                                              "briandowns",
                                                               "spinner",
                                                               "v1.23.1");
 
@@ -154,7 +165,7 @@ void
 test_gh_client_repo_release_assets_list(void)
 {
     gh_client_response_t *res = gh_client_repo_release_assets_list(
-        "rancher", "rke2", 182819936, NULL);
+        client, "rancher", "rke2", 182819936, NULL);
 
     TEST_ASSERT_NOT_NULL(res);
     TEST_ASSERT_EQUAL_INT(200, res->resp_code);
@@ -165,7 +176,8 @@ test_gh_client_repo_release_assets_list(void)
 void
 test_gh_client_repo_release_asset_get(void)
 {
-    gh_client_response_t *res = gh_client_repo_release_asset_get("rancher",
+    gh_client_response_t *res = gh_client_repo_release_asset_get(client,
+                                                                 "rancher",
                                                                  "rke2",
                                                                  203030920);
 
@@ -178,7 +190,8 @@ test_gh_client_repo_release_asset_get(void)
 void
 test_gh_client_repo_commits_list(void)
 {
-    gh_client_response_t *res = gh_client_repo_commits_list("briandowns", 
+    gh_client_response_t *res = gh_client_repo_commits_list(client,
+                                                            "briandowns",
                                                             "devops-testing",
                                                             NULL);
 
@@ -254,14 +267,14 @@ test_gh_client_repo_branch_create_orphan(void)
     snprintf(branch, sizeof(branch), "libgithub-orphan-%ld-%d",
              (long)time(NULL), (int)getpid());
 
-    res = gh_client_repo_branch_create_orphan(owner, repo, branch,
+    res = gh_client_repo_branch_create_orphan(client, owner, repo, branch,
                                               "libgithub orphan test", NULL);
     TEST_ASSERT_NOT_NULL(res);
     create_code = res->resp_code;
     gh_client_response_free(res);
 
     if (create_code == 201) {
-        res = gh_client_repo_branch_delete(owner, repo, branch);
+        res = gh_client_repo_branch_delete(client, owner, repo, branch);
         TEST_ASSERT_NOT_NULL(res);
         TEST_ASSERT_EQUAL_INT(204, res->resp_code);
         gh_client_response_free(res);
@@ -279,7 +292,17 @@ main(void)
         return 1;
     }
 
-    gh_client_init(token);
+    gh_client_options_t opts = {
+        .token = token,
+        .user_agent = "bd-gh-c-lib-tests",
+        .verbose = 0,
+        .timeout = 30,
+    };
+    client = gh_client_new(&opts);
+    if (client == NULL) {
+        fprintf(stderr, "failed to create client\n");
+        return 1;
+    }
 
     UNITY_BEGIN();
 
@@ -307,7 +330,7 @@ main(void)
     RUN_TEST(test_gh_client_user_followers_list);
     RUN_TEST(test_gh_client_repo_branch_create_orphan);
 
-    gh_client_free();
+    gh_client_free(client);
 
     return UNITY_END();
 }

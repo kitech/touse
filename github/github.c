@@ -36,78 +36,114 @@
 
 #include "github.h"
 
-#define GH_REQ_JSON_HEADER "Accept: application/vnd.github+json"
-#define GH_REQ_VER_HEADER  "X-GitHub-Api-Version: 2026-03-10"
-#define GH_REQ_STAR_HEADER "Accept: application/vnd.github.star+json"
+static const char GH_REQ_JSON_HEADER[] = "Accept: application/vnd.github+json";
+static const char GH_REQ_VER_HEADER[] = "X-GitHub-Api-Version: 2026-03-10";
+static const char GH_REQ_STAR_HEADER[] = "Accept: application/vnd.github.star+json";
 
-// the GitHub API requires a user agent to be set so we 
-// check if one is set and set one if not.
-#define GH_REQ_DEF_UA_HEADER user_agent
+#define DEFAULT_URL_SIZE 2048
 
-#define TOKEN_HEADER_SIZE       256
-#define DEFAULT_URL_SIZE        2048
-#define DEFAULT_USER_AGENT_SIZE 255
+struct gh_client {
+    CURL *curl;
+    char *token_header;
+    char *user_agent;
+    int verbose;
+    long timeout;
+};
 
-#define SET_BASIC_CURL_CONFIG                                  \
-    curl_easy_setopt(curl, CURLOPT_URL, &url);                 \
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);        \
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);         \
-    curl_easy_setopt(curl, CURLOPT_HEADERFUNCTION, header_cb); \
-    curl_easy_setopt(curl, CURLOPT_HEADERDATA, response);      \
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb);         \
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)response);
-
-#define CURL_CALL_ERROR_CHECK                           \
-    gh_client_response_finish(curl, response, res);     \
-    if (res != CURLE_OK) {                              \
-        curl_slist_free_all(chunk);                     \
-        return response;                                \
-    }
-
-static CURL *curl = NULL;
-static char token_header[TOKEN_HEADER_SIZE];
-static char user_agent[DEFAULT_USER_AGENT_SIZE] = "User-Agent: bd-gh-c-lib";
-
-int
-gh_client_init(const char *token)
+/**
+ * Initialize global libcurl state once when the library is loaded. Doing this
+ * before main() runs keeps client creation free of a shared init flag and
+ * removes the need for an explicit global init call from the caller.
+ */
+__attribute__((constructor))
+static void
+gh_global_curl_init(void)
 {
-    if (token == NULL ||
-        strlen(token) >= TOKEN_HEADER_SIZE - strlen("Authorization: Bearer ")) {
-        return 1;
+    (void)curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+gh_client_t*
+gh_client_new(const gh_client_options_t *opts)
+{
+    if (opts == NULL || opts->token == NULL || opts->token[0] == '\0') {
+        return NULL;
     }
 
-    curl_global_init(CURL_GLOBAL_DEFAULT);
-    curl = curl_easy_init();
-    if (!curl) {
-        return 1;
+    gh_client_t *client = calloc(1, sizeof(gh_client_t));
+    if (client == NULL) {
+        return NULL;
     }
 
-    strcpy(token_header, "Authorization: Bearer ");
-    strcat(token_header, token);
+    client->curl = curl_easy_init();
+    if (client->curl == NULL) {
+        free(client);
+        return NULL;
+    }
 
-    return 0;
+    client->verbose = opts->verbose;
+    client->timeout = opts->timeout;
+
+    const char *ua = (opts->user_agent != NULL && opts->user_agent[0] != '\0')
+                         ? opts->user_agent
+                         : "bd-gh-c-lib";
+    size_t ua_len = strlen("User-Agent: ") + strlen(ua) + 1;
+    client->user_agent = calloc(ua_len, sizeof(char));
+    if (client->user_agent == NULL) {
+        curl_easy_cleanup(client->curl);
+        free(client);
+        return NULL;
+    }
+    strcpy(client->user_agent, "User-Agent: ");
+    strcat(client->user_agent, ua);
+
+    size_t token_len = strlen("Authorization: Bearer ") + strlen(opts->token) + 1;
+    client->token_header = calloc(token_len, sizeof(char));
+    if (client->token_header == NULL) {
+        free(client->user_agent);
+        curl_easy_cleanup(client->curl);
+        free(client);
+        return NULL;
+    }
+    strcpy(client->token_header, "Authorization: Bearer ");
+    strcat(client->token_header, opts->token);
+
+    return client;
 }
 
 void
-gh_client_set_user_agent(const char *ua)
+gh_client_free(gh_client_t *client)
 {
-    if (ua == NULL) {
+    if (client == NULL) {
         return;
     }
 
-    memset(user_agent, 0, DEFAULT_USER_AGENT_SIZE);
-    strcpy(user_agent, "User-Agent: ");
-    strncat(user_agent, ua, DEFAULT_USER_AGENT_SIZE - strlen(user_agent) - 1);
+    if (client->curl != NULL) {
+        curl_easy_cleanup(client->curl);
+    }
+
+    free(client->token_header);
+    free(client->user_agent);
+    free(client);
 }
 
 void
-gh_client_set_verbose(int verbose)
+gh_client_set_verbose(gh_client_t *client, int verbose)
 {
-    if (curl == NULL) {
+    if (client == NULL) {
         return;
     }
 
-    curl_easy_setopt(curl, CURLOPT_VERBOSE, verbose ? 1L : 0L);
+    client->verbose = verbose;
+}
+
+void
+gh_client_set_timeout(gh_client_t *client, long timeout)
+{
+    if (client == NULL) {
+        return;
+    }
+
+    client->timeout = timeout;
 }
 
 void
@@ -174,7 +210,8 @@ static int
 parse_link_header(const char *header, link_t *links, int count)
 {
     int link_count = 0;
-    char *token = strtok((char *)header, ",");
+    char *saveptr = NULL;
+    char *token = strtok_r((char *)header, ",", &saveptr);
 
     while (token != NULL && link_count < count) {
         char *url_start = strchr(token, '<');
@@ -192,7 +229,7 @@ parse_link_header(const char *header, link_t *links, int count)
             link_count++;
         }
 
-        token = strtok(NULL, ",");
+        token = strtok_r(NULL, ",", &saveptr);
     }
 
     return link_count;
@@ -231,7 +268,8 @@ header_cb(char *buffer, size_t size, size_t nmemb, void *userdata)
     memcpy(line_buffer, buffer, copy_size);
     line_buffer[copy_size] = '\0';
 
-    char *line = strtok(line_buffer, "\r\n");
+    char *saveptr = NULL;
+    char *line = strtok_r(line_buffer, "\r\n", &saveptr);
     char *key = strsep(&line, ":");
     char *value = strsep(&line, "\n");
 
@@ -343,6 +381,40 @@ gh_client_response_finish(CURL *handle, gh_client_response_t *response,
 }
 
 /**
+ * Finish a transfer: store the status/error, release the request headers and
+ * hand the response back to the caller. Every request path ends here.
+ */
+static gh_client_response_t*
+gh_client_finish(CURL *handle, gh_client_response_t *response, CURLcode res,
+                 struct curl_slist *headers)
+{
+    gh_client_response_finish(handle, response, res);
+    curl_slist_free_all(headers);
+    return response;
+}
+
+/**
+ * Apply the per-client settings and the common request wiring to a handle.
+ */
+static void
+gh_set_basic_curl_config(gh_client_t *client, CURL *handle,
+                         struct curl_slist *headers, const char *url,
+                         gh_client_response_t *response)
+{
+    curl_easy_reset(handle);
+    curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(handle, CURLOPT_VERBOSE, client->verbose ? 1L : 0L);
+    curl_easy_setopt(handle, CURLOPT_TIMEOUT, client->timeout);
+    curl_easy_setopt(handle, CURLOPT_URL, url);
+    curl_easy_setopt(handle, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(handle, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(handle, CURLOPT_HEADERFUNCTION, header_cb);
+    curl_easy_setopt(handle, CURLOPT_HEADERDATA, response);
+    curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, cb);
+    curl_easy_setopt(handle, CURLOPT_WRITEDATA, (void*)response);
+}
+
+/**
  * Create and return a new pointer for response data.
  */
 static inline gh_client_response_t*
@@ -359,17 +431,18 @@ gh_client_response_new()
 }
 
 gh_client_response_t*
-gh_client_octocat_says()
+gh_client_octocat_says(gh_client_t *client)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     struct curl_slist *chunk = NULL;
     
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[GH_MAX_URL_LEN] = GH_API_BASE_URL "/octocat";
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, chunk);
@@ -378,17 +451,14 @@ gh_client_octocat_says()
 
     CURLcode res = curl_easy_perform(curl);
 
-    gh_client_response_finish(curl, response, res);
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_list_by_org_name(const char *owner,
+gh_client_repo_list_by_org_name(gh_client_t *client, const char *owner,
                                 const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -399,9 +469,9 @@ gh_client_repo_list_by_org_name(const char *owner,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -424,20 +494,17 @@ gh_client_repo_list_by_org_name(const char *owner,
         strcat(url, "/repos");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_get(const char *owner, const char *repo,
+gh_client_repo_get(gh_client_t *client, const char *owner, const char *repo,
                            const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -454,9 +521,9 @@ gh_client_repo_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -479,21 +546,18 @@ gh_client_repo_get(const char *owner, const char *repo,
         strcat(url, repo);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_asset_update(const char *owner, const char *repo,
+gh_client_repo_release_asset_update(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int asset_id,
                                   const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -510,9 +574,9 @@ gh_client_repo_release_asset_update(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -524,23 +588,20 @@ gh_client_repo_release_asset_update(const char *owner, const char *repo,
     sprintf(id_val, "%d", asset_id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, strlen(data));
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_asset_delete(const char *owner, const char *repo,
+gh_client_repo_release_asset_delete(gh_client_t *client, const char *owner, const char *repo,
                                  const unsigned int asset_id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -557,9 +618,9 @@ gh_client_repo_release_asset_delete(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -571,21 +632,18 @@ gh_client_repo_release_asset_delete(const char *owner, const char *repo,
     sprintf(id_val, "%d", asset_id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
+gh_client_repo_release_asset_upload(gh_client_t *client, const char *upload_url, const char *name,
                                  const char *label, const char *file_path)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (upload_url == NULL) {
@@ -686,18 +744,15 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
     free(encoded_name);
     free(encoded_label);
 
-    CURL *curl = curl_easy_init();
-    if (curl == NULL) {
-        response->err_msg = calloc(30, sizeof(char));
-        strcpy(response->err_msg, "error: curl_easy_init failed");
-        free(file_data);
-        return response;
-    }
+    curl_easy_reset(curl);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_VERBOSE, client->verbose ? 1L : 0L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, client->timeout);
 
     struct curl_slist *chunk = NULL;
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
     chunk = curl_slist_append(chunk, "Content-Type: application/octet-stream");
 
     curl_easy_setopt(curl, CURLOPT_URL, url);
@@ -715,18 +770,14 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
     
     CURLcode res = curl_easy_perform(curl);
 
-    gh_client_response_finish(curl, response, res);
-
     free(file_data);
-    curl_slist_free_all(chunk);
-    curl_easy_cleanup(curl);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_create(const char *owner, const char *data)
+gh_client_repo_create(gh_client_t *client, const char *owner, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -743,30 +794,28 @@ gh_client_repo_create(const char *owner, const char *data)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_ORGS_URL;
     strcat(url, "/");
     strcat(url, owner);
     strcat(url, "/repos");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;    
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_create_personal(const char *data)
+gh_client_repo_create_personal(gh_client_t *client, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (data == NULL) {
@@ -777,29 +826,27 @@ gh_client_repo_create_personal(const char *data)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/repos";
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_create_from_template(const char *template_owner,
+gh_client_repo_create_from_template(gh_client_t *client, const char *template_owner,
                                     const char *template_repo,
                                     const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (template_owner == NULL) {
@@ -822,9 +869,9 @@ gh_client_repo_create_from_template(const char *template_owner,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, template_owner);
@@ -832,21 +879,19 @@ gh_client_repo_create_from_template(const char *template_owner,
     strcat(url, template_repo);
     strcat(url, "/generate");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_update(const char *owner, const char *repo, const char *data)
+gh_client_repo_update(gh_client_t *client, const char *owner, const char *repo, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -869,31 +914,29 @@ gh_client_repo_update(const char *owner, const char *repo, const char *data)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
     strcat(url, "/");
     strcat(url, repo);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_languages_list(const char *owner, const char *repo,
+gh_client_repo_languages_list(gh_client_t *client, const char *owner, const char *repo,
                               const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -910,9 +953,9 @@ gh_client_repo_languages_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -937,19 +980,16 @@ gh_client_repo_languages_list(const char *owner, const char *repo,
         strcat(url, "/languages");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_delete(const char *owner, const char *repo)
+gh_client_repo_delete(gh_client_t *client, const char *owner, const char *repo)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -966,30 +1006,28 @@ gh_client_repo_delete(const char *owner, const char *repo)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
     strcat(url, "/");
     strcat(url, repo);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_releases_list(const char *owner, const char *repo,
+gh_client_repo_releases_list(gh_client_t *client, const char *owner, const char *repo,
                             const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -1006,9 +1044,9 @@ gh_client_repo_releases_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -1033,19 +1071,16 @@ gh_client_repo_releases_list(const char *owner, const char *repo,
         strcat(url, "/releases");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_releases_latest(const char *owner, const char *repo)
+gh_client_repo_releases_latest(gh_client_t *client, const char *owner, const char *repo)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1062,9 +1097,9 @@ gh_client_repo_releases_latest(const char *owner, const char *repo)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1072,20 +1107,17 @@ gh_client_repo_releases_latest(const char *owner, const char *repo)
     strcat(url, repo);
     strcat(url, "/releases/latest");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_by_tag(const char *owner, const char *repo,
+gh_client_repo_release_by_tag(gh_client_t *client, const char *owner, const char *repo,
                               const char *tag)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1102,9 +1134,9 @@ gh_client_repo_release_by_tag(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1113,20 +1145,17 @@ gh_client_repo_release_by_tag(const char *owner, const char *repo,
     strcat(url, "/releases/tags/");
     strcat(url, tag);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_by_id(const char *owner, const char *repo,
+gh_client_repo_release_by_id(gh_client_t *client, const char *owner, const char *repo,
                              const unsigned int id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1143,9 +1172,9 @@ gh_client_repo_release_by_id(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1157,20 +1186,17 @@ gh_client_repo_release_by_id(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_create(const char *owner, const char *repo,
+gh_client_repo_release_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1193,9 +1219,9 @@ gh_client_repo_release_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1203,22 +1229,20 @@ gh_client_repo_release_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/releases");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_update(const char *owner, const char *repo,
+gh_client_repo_release_update(gh_client_t *client, const char *owner, const char *repo,
                               const unsigned int id, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1241,9 +1265,9 @@ gh_client_repo_release_update(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1255,22 +1279,20 @@ gh_client_repo_release_update(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_delete(const char *owner, const char *repo,
+gh_client_repo_release_delete(gh_client_t *client, const char *owner, const char *repo,
                               const unsigned int id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1287,9 +1309,9 @@ gh_client_repo_release_delete(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1301,21 +1323,19 @@ gh_client_repo_release_delete(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_gen_notes(const char *owner, const char *repo,
+gh_client_repo_release_gen_notes(gh_client_t *client, const char *owner, const char *repo,
                                  const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1338,9 +1358,9 @@ gh_client_repo_release_gen_notes(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1348,23 +1368,20 @@ gh_client_repo_release_gen_notes(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/releases/generate-notes");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_assets_list(const char *owner, const char *repo,
+gh_client_repo_release_assets_list(gh_client_t *client, const char *owner, const char *repo,
                                    const unsigned int id,
                                    const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1381,9 +1398,9 @@ gh_client_repo_release_assets_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -1410,20 +1427,17 @@ gh_client_repo_release_assets_list(const char *owner, const char *repo,
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_release_asset_get(const char *owner, const char *repo,
+gh_client_repo_release_asset_get(gh_client_t *client, const char *owner, const char *repo,
                                  const unsigned int id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1440,9 +1454,9 @@ gh_client_repo_release_asset_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1455,20 +1469,17 @@ gh_client_repo_release_asset_get(const char *owner, const char *repo,
     strcat(url, id_val);
 
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_stargasers_list(const char *owner, const char *repo,
+gh_client_repo_stargasers_list(gh_client_t *client, const char *owner, const char *repo,
                                const gh_client_commits_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1485,9 +1496,9 @@ gh_client_repo_stargasers_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_STAR_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -1509,20 +1520,17 @@ gh_client_repo_stargasers_list(const char *owner, const char *repo,
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_commits_list(const char *owner, const char *repo,
+gh_client_repo_commits_list(gh_client_t *client, const char *owner, const char *repo,
                             const gh_client_commits_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1539,9 +1547,9 @@ gh_client_repo_commits_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     if (opts != NULL && opts->page_url != NULL) {
@@ -1596,21 +1604,18 @@ gh_client_repo_commits_list(const char *owner, const char *repo,
         }
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pr_commits_list(const char *owner, const char *repo,
+gh_client_repo_pr_commits_list(gh_client_t *client, const char *owner, const char *repo,
                                const char *sha,
                                const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1627,9 +1632,9 @@ gh_client_repo_pr_commits_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     
@@ -1654,20 +1659,17 @@ gh_client_repo_pr_commits_list(const char *owner, const char *repo,
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_commit_get(const char *owner, const char *repo,
+gh_client_repo_commit_get(gh_client_t *client, const char *owner, const char *repo,
                           const char *sha)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1684,9 +1686,9 @@ gh_client_repo_commit_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1696,20 +1698,17 @@ gh_client_repo_commit_get(const char *owner, const char *repo,
     strcat(url, "/");
     strcat(url, sha);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_commits_compare(const char *owner, const char *repo,
+gh_client_repo_commits_compare(gh_client_t *client, const char *owner, const char *repo,
                                const char *base, const char *head)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1726,9 +1725,9 @@ gh_client_repo_commits_compare(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1740,20 +1739,17 @@ gh_client_repo_commits_compare(const char *owner, const char *repo,
     strcat(url, "...");
     strcat(url, head);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;  
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branches_list(const char *owner, const char *repo,
+gh_client_repo_branches_list(gh_client_t *client, const char *owner, const char *repo,
                              const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1770,9 +1766,9 @@ gh_client_repo_branches_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     
@@ -1794,20 +1790,17 @@ gh_client_repo_branches_list(const char *owner, const char *repo,
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branch_get(const char *owner, const char *repo,
+gh_client_repo_branch_get(gh_client_t *client, const char *owner, const char *repo,
                           const char *branch)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1824,9 +1817,9 @@ gh_client_repo_branch_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1835,20 +1828,17 @@ gh_client_repo_branch_get(const char *owner, const char *repo,
     strcat(url, "/branches/");
     strcat(url, branch);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branch_rename(const char *owner, const char *repo,
+gh_client_repo_branch_rename(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1871,9 +1861,9 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1883,22 +1873,19 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
     strcat(url, branch);
     strcat(url, "/rename");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
+gh_client_repo_branch_sync_upstream(gh_client_t *client, const char *owner, const char *repo,
                                     const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1921,9 +1908,9 @@ gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1931,22 +1918,19 @@ gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/merge-upstream");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branch_merge(const char *owner, const char *repo,
+gh_client_repo_branch_merge(gh_client_t *client, const char *owner, const char *repo,
                             const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -1969,9 +1953,9 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -1979,16 +1963,12 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/merges");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 static void
@@ -2141,9 +2121,10 @@ gh_client_extract_sha(const char *json, char *out, size_t out_size)
 }
 
 gh_client_response_t*
-gh_client_repo_git_blob_create(const char *owner, const char *repo,
+gh_client_repo_git_blob_create(gh_client_t *client, const char *owner, const char *repo,
                                const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2166,9 +2147,9 @@ gh_client_repo_git_blob_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2176,22 +2157,19 @@ gh_client_repo_git_blob_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/git/blobs");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_blob_get(const char *owner, const char *repo,
+gh_client_repo_git_blob_get(gh_client_t *client, const char *owner, const char *repo,
                             const char *sha)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2214,9 +2192,9 @@ gh_client_repo_git_blob_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2225,20 +2203,17 @@ gh_client_repo_git_blob_get(const char *owner, const char *repo,
     strcat(url, "/git/blobs/");
     strcat(url, sha);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_tree_create(const char *owner, const char *repo,
+gh_client_repo_git_tree_create(gh_client_t *client, const char *owner, const char *repo,
                                const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2261,9 +2236,9 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2271,22 +2246,19 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/git/trees");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_tree_get(const char *owner, const char *repo,
+gh_client_repo_git_tree_get(gh_client_t *client, const char *owner, const char *repo,
                             const char *sha, bool recursive)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2309,9 +2281,9 @@ gh_client_repo_git_tree_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2324,20 +2296,17 @@ gh_client_repo_git_tree_get(const char *owner, const char *repo,
         strcat(url, "?recursive=1");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_commit_create(const char *owner, const char *repo,
+gh_client_repo_git_commit_create(gh_client_t *client, const char *owner, const char *repo,
                                  const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2360,9 +2329,9 @@ gh_client_repo_git_commit_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2370,22 +2339,19 @@ gh_client_repo_git_commit_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/git/commits");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_commit_get(const char *owner, const char *repo,
+gh_client_repo_git_commit_get(gh_client_t *client, const char *owner, const char *repo,
                               const char *sha)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2408,9 +2374,9 @@ gh_client_repo_git_commit_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2419,20 +2385,17 @@ gh_client_repo_git_commit_get(const char *owner, const char *repo,
     strcat(url, "/git/commits/");
     strcat(url, sha);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_ref_create(const char *owner, const char *repo,
+gh_client_repo_git_ref_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2455,9 +2418,9 @@ gh_client_repo_git_ref_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2465,22 +2428,19 @@ gh_client_repo_git_ref_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/git/refs");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_ref_delete(const char *owner, const char *repo,
+gh_client_repo_git_ref_delete(gh_client_t *client, const char *owner, const char *repo,
                               const char *ref)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2503,9 +2463,9 @@ gh_client_repo_git_ref_delete(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char *encoded_ref = gh_client_url_encode_path(ref);
     if (encoded_ref == NULL) {
@@ -2522,21 +2482,18 @@ gh_client_repo_git_ref_delete(const char *owner, const char *repo,
     strcat(url, encoded_ref);
     free(encoded_ref);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_ref_get(const char *owner, const char *repo,
+gh_client_repo_git_ref_get(gh_client_t *client, const char *owner, const char *repo,
                            const char *ref)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2565,9 +2522,9 @@ gh_client_repo_git_ref_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2577,20 +2534,17 @@ gh_client_repo_git_ref_get(const char *owner, const char *repo,
     strcat(url, encoded_ref);
     free(encoded_ref);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
+gh_client_repo_git_ref_matching_list(gh_client_t *client, const char *owner, const char *repo,
                                      const char *ref)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2619,9 +2573,9 @@ gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2631,20 +2585,17 @@ gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
     strcat(url, encoded_ref);
     free(encoded_ref);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_ref_update(const char *owner, const char *repo,
+gh_client_repo_git_ref_update(gh_client_t *client, const char *owner, const char *repo,
                               const char *ref, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2679,9 +2630,9 @@ gh_client_repo_git_ref_update(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2691,22 +2642,19 @@ gh_client_repo_git_ref_update(const char *owner, const char *repo,
     strcat(url, encoded_ref);
     free(encoded_ref);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_tag_create(const char *owner, const char *repo,
+gh_client_repo_git_tag_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2729,9 +2677,9 @@ gh_client_repo_git_tag_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2739,22 +2687,19 @@ gh_client_repo_git_tag_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/git/tags");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_git_tag_get(const char *owner, const char *repo,
+gh_client_repo_git_tag_get(gh_client_t *client, const char *owner, const char *repo,
                            const char *sha)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2777,9 +2722,9 @@ gh_client_repo_git_tag_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -2788,18 +2733,14 @@ gh_client_repo_git_tag_get(const char *owner, const char *repo,
     strcat(url, "/git/tags/");
     strcat(url, sha);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
+gh_client_repo_branch_create_orphan(gh_client_t *client, const char *owner, const char *repo,
                                     const char *branch, const char *message,
                                     const char *tree_json)
 {
@@ -2826,7 +2767,7 @@ gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
     tree_data = calloc(strlen(tree_body)+16, sizeof(char));
     sprintf(tree_data, "{\"tree\":%s}", tree_body);
 
-    step = gh_client_repo_git_tree_create(owner, repo, tree_data);
+    step = gh_client_repo_git_tree_create(client, owner, repo, tree_data);
     free(tree_data);
     if (!gh_client_response_ok(step)) {
         gh_client_response_free(response);
@@ -2846,7 +2787,7 @@ gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
             escaped_message, tree_sha);
     free(escaped_message);
 
-    step = gh_client_repo_git_commit_create(owner, repo, commit_data);
+    step = gh_client_repo_git_commit_create(client, owner, repo, commit_data);
     free(commit_data);
     if (!gh_client_response_ok(step)) {
         gh_client_response_free(response);
@@ -2867,14 +2808,14 @@ gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
     free(escaped_branch);
 
     gh_client_response_free(response);
-    response = gh_client_repo_git_ref_create(owner, repo, ref_data);
+    response = gh_client_repo_git_ref_create(client, owner, repo, ref_data);
     free(ref_data);
 
     return response;
 }
 
 gh_client_response_t*
-gh_client_repo_branch_create(const char *owner, const char *repo,
+gh_client_repo_branch_create(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch, const char *sha)
 {
     gh_client_response_t *response = NULL;
@@ -2893,14 +2834,14 @@ gh_client_repo_branch_create(const char *owner, const char *repo,
             escaped_branch, sha);
     free(escaped_branch);
 
-    response = gh_client_repo_git_ref_create(owner, repo, ref_data);
+    response = gh_client_repo_git_ref_create(client, owner, repo, ref_data);
     free(ref_data);
 
     return response;
 }
 
 gh_client_response_t*
-gh_client_repo_branch_delete(const char *owner, const char *repo,
+gh_client_repo_branch_delete(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch)
 {
     gh_client_response_t *response = NULL;
@@ -2916,16 +2857,17 @@ gh_client_repo_branch_delete(const char *owner, const char *repo,
     strcpy(ref, "heads/");
     strcat(ref, branch);
 
-    response = gh_client_repo_git_ref_delete(owner, repo, ref);
+    response = gh_client_repo_git_ref_delete(client, owner, repo, ref);
     free(ref);
 
     return response;
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_list(const char *owner, const char *repo,
+gh_client_repo_pull_request_list(gh_client_t *client, const char *owner, const char *repo,
                                  const gh_client_pull_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -2942,9 +2884,9 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -2993,21 +2935,18 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
         strcat(url, "/pulls");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_get(const char *owner, const char *repo,
+gh_client_repo_pull_request_get(gh_client_t *client, const char *owner, const char *repo,
                                 const int unsigned id,
                                 const gh_client_pull_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     (void)opts;
     gh_client_response_t *response = gh_client_response_new();
 
@@ -3025,9 +2964,9 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3039,20 +2978,17 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_create(const char *owner, const char *repo,
+gh_client_repo_pull_request_create(gh_client_t *client, const char *owner, const char *repo,
                                    const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3075,9 +3011,9 @@ gh_client_repo_pull_request_create(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3085,22 +3021,19 @@ gh_client_repo_pull_request_create(const char *owner, const char *repo,
     strcat(url, repo);
     strcat(url, "/pulls");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_update(const char *owner, const char *repo,
+gh_client_repo_pull_request_update(gh_client_t *client, const char *owner, const char *repo,
                                    const unsigned int id, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3123,9 +3056,9 @@ gh_client_repo_pull_request_update(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3137,23 +3070,20 @@ gh_client_repo_pull_request_update(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
+gh_client_repo_pull_request_files_list(gh_client_t *client, const char *owner, const char *repo,
                                        const unsigned int id,
                                        const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3170,9 +3100,9 @@ gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -3199,20 +3129,17 @@ gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
+gh_client_repo_pull_request_merged_get(gh_client_t *client, const char *owner, const char *repo,
                                        const unsigned int id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3229,9 +3156,9 @@ gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3244,20 +3171,17 @@ gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
     strcat(url, id_val);
     strcat(url, "/merge");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_repo_pull_request_merge(const char *owner, const char *repo,
+gh_client_repo_pull_request_merge(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int id, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3274,9 +3198,9 @@ gh_client_repo_pull_request_merge(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3289,47 +3213,41 @@ gh_client_repo_pull_request_merge(const char *owner, const char *repo,
     strcat(url, id_val);
     strcat(url, "/merge");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
     if (data != NULL) {
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
     }
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_logged_in_get()
+gh_client_user_logged_in_get(gh_client_t *client)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     struct curl_slist *chunk = NULL;
 
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     strcpy(url, GH_API_USER_URL);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_by_id_get(const char *username)
+gh_client_user_by_id_get(gh_client_t *client, const char *username)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (username == NULL) {
@@ -3340,26 +3258,23 @@ gh_client_user_by_id_get(const char *username)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USERS_URL;
     strcat(url, username);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_by_id_hovercard_get(const char *username)
+gh_client_user_by_id_hovercard_get(gh_client_t *client, const char *username)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (username == NULL) {
@@ -3370,34 +3285,31 @@ gh_client_user_by_id_hovercard_get(const char *username)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USERS_URL;
     strcat(url, username);
     strcat(url, "/hovercard");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts)
+gh_client_user_blocked_list(gh_client_t *client, const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     
@@ -3415,19 +3327,16 @@ gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts)
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_blocked_by_id(const char *username)
+gh_client_user_blocked_by_id(gh_client_t *client, const char *username)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (username == NULL) {
@@ -3438,26 +3347,23 @@ gh_client_user_blocked_by_id(const char *username)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/blocks/";
     strcat(url, username);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_block_by_id(const char *username)
+gh_client_user_block_by_id(gh_client_t *client, const char *username)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (username == NULL) {
@@ -3468,27 +3374,24 @@ gh_client_user_block_by_id(const char *username)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/blocks/";
     strcat(url, username);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT"); 
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_unblock_by_id(const char *username)
+gh_client_user_unblock_by_id(gh_client_t *client, const char *username)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (username == NULL) {
@@ -3499,34 +3402,31 @@ gh_client_user_unblock_by_id(const char *username)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/blocks/";
     strcat(url, username);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE"); 
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_followers_list(const gh_client_req_list_opts_t *opts)
+gh_client_user_followers_list(gh_client_t *client, const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -3544,43 +3444,37 @@ gh_client_user_followers_list(const gh_client_req_list_opts_t *opts)
         strcat(url, pp_val);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_rate_limit_info()
+gh_client_user_rate_limit_info(gh_client_t *client)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_BASE_URL "/rate_limit";
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_stars_list(const char *user,
+gh_client_user_stars_list(gh_client_t *client, const char *user,
                           const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (user == NULL) {
@@ -3591,9 +3485,9 @@ gh_client_user_stars_list(const char *user,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -3614,20 +3508,17 @@ gh_client_user_stars_list(const char *user,
         strcat(url, "/starred");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response;    
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_user_repositories_list(const char *user,
+gh_client_user_repositories_list(gh_client_t *client, const char *user,
                                  const gh_client_req_list_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (user == NULL) {
@@ -3638,9 +3529,9 @@ gh_client_user_repositories_list(const char *user,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -3661,26 +3552,23 @@ gh_client_user_repositories_list(const char *user,
         strcat(url, "/repos");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response;    
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts)
+gh_client_issues_for_user_list(gh_client_t *client, const gh_client_issues_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     if (opts != NULL && opts->page_url != NULL) {
@@ -3748,20 +3636,17 @@ gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts)
         }
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issues_by_repo_list(const char *owner, const char *repo,
+gh_client_issues_by_repo_list(gh_client_t *client, const char *owner, const char *repo,
                             const gh_client_issues_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3778,9 +3663,9 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
     if (opts != NULL && opts->page_url != NULL) {
@@ -3850,19 +3735,16 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
         }
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issue_create(const char *owner, const char *repo, const char *data)
+gh_client_issue_create(gh_client_t *client, const char *owner, const char *repo, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3885,9 +3767,9 @@ gh_client_issue_create(const char *owner, const char *repo, const char *data)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3895,22 +3777,20 @@ gh_client_issue_create(const char *owner, const char *repo, const char *data)
     strcat(url, repo);
     strcat(url, "/issues");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issue_get(const char *owner, const char *repo,
+gh_client_issue_get(gh_client_t *client, const char *owner, const char *repo,
                     const int unsigned id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3927,9 +3807,9 @@ gh_client_issue_get(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3941,20 +3821,17 @@ gh_client_issue_get(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issue_update(const char *owner, const char *repo,
+gh_client_issue_update(gh_client_t *client, const char *owner, const char *repo,
                     const int unsigned id, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -3977,9 +3854,9 @@ gh_client_issue_update(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -3991,22 +3868,20 @@ gh_client_issue_update(const char *owner, const char *repo,
     sprintf(id_val, "%d", id);
     strcat(url, id_val);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issue_lock(const char *owner, const char *repo,
+gh_client_issue_lock(gh_client_t *client, const char *owner, const char *repo,
                      const int unsigned id, const char *data)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4029,9 +3904,9 @@ gh_client_issue_lock(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4044,22 +3919,20 @@ gh_client_issue_lock(const char *owner, const char *repo,
     strcat(url, id_val);
     strcat(url, "/lock");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_issue_unlock(const char *owner, const char *repo,
+gh_client_issue_unlock(gh_client_t *client, const char *owner, const char *repo,
                     const int unsigned id)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4076,9 +3949,9 @@ gh_client_issue_unlock(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4091,21 +3964,19 @@ gh_client_issue_unlock(const char *owner, const char *repo,
     strcat(url, id_val);
     strcat(url, "/lock");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_events_by_org_list(const char *owner,
+gh_client_events_by_org_list(gh_client_t *client, const char *owner,
                              const gh_client_issues_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -4116,9 +3987,9 @@ gh_client_events_by_org_list(const char *owner,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -4141,20 +4012,17 @@ gh_client_events_by_org_list(const char *owner,
         strcat(url, "/events");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response; 
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_events_by_user_list(const char *user,
+gh_client_events_by_user_list(gh_client_t *client, const char *user,
                               const gh_client_issues_req_opts_t *opts)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (user == NULL) {
@@ -4165,9 +4033,9 @@ gh_client_events_by_user_list(const char *user,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = {0};
 
@@ -4188,19 +4056,16 @@ gh_client_events_by_user_list(const char *user,
         strcat(url, "/events/public");
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
     
     CURLcode res = curl_easy_perform(curl);
-    CURL_CALL_ERROR_CHECK;
-
-    curl_slist_free_all(chunk);
-    
-    return response;    
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_actions_billing_by_org(const char *org)
+gh_client_actions_billing_by_org(gh_client_t *client, const char *org)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (org == NULL) {
@@ -4211,27 +4076,25 @@ gh_client_actions_billing_by_org(const char *org)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_ORGS_URL "/";
     strcat(url, org);
     strcat(url, "/settings/billing/actions");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_metrics_community_profile(const char *owner, const char *repo)
+gh_client_metrics_community_profile(gh_client_t *client, const char *owner, const char *repo)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     
     if (owner == NULL) {
@@ -4248,9 +4111,9 @@ gh_client_metrics_community_profile(const char *owner, const char *repo)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4258,20 +4121,18 @@ gh_client_metrics_community_profile(const char *owner, const char *repo)
     strcat(url, repo);
     strcat(url, "/community/profile");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_metrics_repository_clones(const char *owner, const char *repo,
+gh_client_metrics_repository_clones(gh_client_t *client, const char *owner, const char *repo,
                                     const char *interval)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4294,9 +4155,9 @@ gh_client_metrics_repository_clones(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4316,19 +4177,17 @@ gh_client_metrics_repository_clones(const char *owner, const char *repo,
         strcat(url, interval);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_metrics_top_referral_paths(const char *owner, const char *repo)
+gh_client_metrics_top_referral_paths(gh_client_t *client, const char *owner, const char *repo)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4345,9 +4204,9 @@ gh_client_metrics_top_referral_paths(const char *owner, const char *repo)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4355,19 +4214,17 @@ gh_client_metrics_top_referral_paths(const char *owner, const char *repo)
     strcat(url, repo);
     strcat(url, "/traffic/popular/paths");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_metrics_top_referral_sources(const char *owner, const char *repo)
+gh_client_metrics_top_referral_sources(gh_client_t *client, const char *owner, const char *repo)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4384,9 +4241,9 @@ gh_client_metrics_top_referral_sources(const char *owner, const char *repo)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4394,20 +4251,18 @@ gh_client_metrics_top_referral_sources(const char *owner, const char *repo)
     strcat(url, repo);
     strcat(url, "/traffic/popular/referrers");
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_metrics_page_views(const char *owner, const char *repo,
+gh_client_metrics_page_views(gh_client_t *client, const char *owner, const char *repo,
                              const char *interval)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (owner == NULL) {
@@ -4430,9 +4285,9 @@ gh_client_metrics_page_views(const char *owner, const char *repo,
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
@@ -4452,42 +4307,38 @@ gh_client_metrics_page_views(const char *owner, const char *repo,
         strcat(url, interval);
     }
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_codes_of_conduct_list()
+gh_client_codes_of_conduct_list(gh_client_t *client)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
     struct curl_slist *chunk = NULL;
 
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_BASE_URL "/codes_of_conduct";
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
+    return gh_client_finish(curl, response, res, chunk);
 }
 
 gh_client_response_t*
-gh_client_code_of_conduct_get_by_key(const char *key)
+gh_client_code_of_conduct_get_by_key(gh_client_t *client, const char *key)
 {
+    CURL *curl = client->curl;
     gh_client_response_t *response = gh_client_response_new();
 
     if (key == NULL) {
@@ -4498,26 +4349,16 @@ gh_client_code_of_conduct_get_by_key(const char *key)
 
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
-    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, client->token_header);
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
-    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
 
     char url[DEFAULT_URL_SIZE] = GH_API_BASE_URL "/codes_of_conduct/";
     strcat(url, key);
 
-    SET_BASIC_CURL_CONFIG;
+    gh_set_basic_curl_config(client, curl, chunk, url, response);
 
     CURLcode res = curl_easy_perform(curl);
 
-    CURL_CALL_ERROR_CHECK;
-    curl_slist_free_all(chunk);
-
-    return response;
-}
-
-void
-gh_client_free()
-{
-    curl_easy_cleanup(curl);
-    curl_global_cleanup();
+    return gh_client_finish(curl, response, res, chunk);
 }

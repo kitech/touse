@@ -16,9 +16,19 @@ main(void)
         fprintf(stderr, "github token not set in environment or invalid\n");
         return 1;
     }
-    gh_client_init(token);
+    gh_client_options_t opts = {
+        .token = token,
+        .user_agent = "bd-gh-c-lib-example",
+        .verbose = 0,
+        .timeout = 30,
+    };
+    gh_client_t *client = gh_client_new(&opts);
+    if (client == NULL) {
+        fprintf(stderr, "failed to create client\n");
+        return 1;
+    }
 
-    gh_client_response_t *res = gh_client_user_repositories_list("briandowns", NULL);
+    gh_client_response_t *res = gh_client_user_repositories_list(client, "briandowns", NULL);
     if (res->err_msg != NULL) {
         printf("%s\n", res->err_msg);
         gh_client_response_free(res);
@@ -528,7 +538,7 @@ main(void)
     // res = gh_client_repo_pull_request_files_list("briandowns", "spinner", 160, NULL);
     // res = gh_client_repo_pull_request_merged_get("briandowns", "spinner", 160);
     // res = gh_client_repo_pull_request_merge("briandowns", "spinner", 160, NULL);
-    gh_client_free();
+    gh_client_free(client);
     
     return 0;
 }

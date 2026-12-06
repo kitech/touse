@@ -6,16 +6,65 @@ libgithub is a C client library for accessing the [Github REST API](https://docs
 
 ## Usage
 
-To initialize the library, the user's github token is required.
+Each client owns its own libcurl handle and credentials, so a process may
+connect to several GitHub accounts by creating one client per account. A
+client must only be used by one thread at a time.
+
+A token is required. The token and user agent are copied, so the caller keeps
+ownership of the passed strings.
 
 ```c
-gh_client_init(token);
+gh_client_options_t opts = {
+    .token = token,
+    .user_agent = "my-app", /* NULL or empty uses the library default */
+    .verbose = 0,
+    .timeout = 30,          /* seconds; 0 uses the libcurl default */
+};
+
+gh_client_t *client = gh_client_new(&opts);
+if (client == NULL) {
+    fprintf(stderr, "failed to create client\n");
+    return 1;
+}
+```
+
+Global libcurl state is initialized automatically when the library loads; no
+explicit global init call is required.
+
+Settings can be changed per client at run time:
+
+```c
+gh_client_set_verbose(client, 1);
+gh_client_set_timeout(client, 60);
 ```
 
 Clean up after use.
+
 ```c
-gh_client_free();
+gh_client_free(client);
 ```
+
+### Multiple accounts
+
+```c
+gh_client_t *alice = gh_client_new(&(gh_client_options_t){
+    .token = alice_token, .timeout = 30,
+});
+gh_client_t *bob = gh_client_new(&(gh_client_options_t){
+    .token = bob_token, .timeout = 30,
+});
+
+gh_client_response_t *r1 = gh_client_user_logged_in_get(alice);
+gh_client_response_t *r2 = gh_client_user_logged_in_get(bob);
+```
+
+### Thread safety
+
+* Use one client per thread. Never share a client between threads: it owns a
+  libcurl easy handle, which is not safe to use concurrently.
+* Different clients are independent and may be used from different threads.
+* A response belongs to the caller and is released with
+  `gh_client_response_free()`.
 
 ### Error Handling
 
@@ -26,12 +75,31 @@ HTTP errors (status >= 400) keep the error body in `response->resp` and
 set `response->err_msg` to `HTTP <code>`.
 
 ```c
-gh_client_response_t *res = gh_client_repo_release_by_tag("briandowns", "spinner", "v1.29.16");
+gh_client_response_t *res = gh_client_repo_release_by_tag(client, "briandowns", "spinner", "v1.29.16");
 if (!gh_client_response_ok(res)) {
     fprintf(stderr, "%s\n", res->err_msg != NULL ? res->err_msg : "unknown error");
     gh_client_response_free(res);
 }
 ```
+
+### V bindings
+
+`Response` exposes its state through methods instead of public fields:
+
+```v
+client := github.new_client(token, '')
+defer { client.free() }
+
+res := client.repo_releases_list('owner', 'repo', unsafe { nil })
+if res.ok() {
+    println(res.str())
+}
+println('status: ${res.code()}, size: ${res.body_size()}')
+res.freeit()
+```
+
+Available methods: `ok()`, `is_err()`, `code()`, `body_size()`, `err()`,
+`str()` and `freeit()`.
 
 ## Build shared object
 

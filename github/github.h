@@ -86,6 +86,24 @@ typedef struct {
 } gh_client_response_t;
 
 /**
+ * Opaque client handle. Each client owns its own libcurl handle and
+ * credentials, so one process may create a separate client per GitHub
+ * account. A client must only be used by one thread at a time.
+ */
+typedef struct gh_client gh_client_t;
+
+/**
+ * Immutable configuration used when creating a client. The token and user
+ * agent are copied, so the caller keeps ownership of the passed strings.
+ */
+typedef struct {
+    const char *token;
+    const char *user_agent;
+    int verbose;
+    long timeout; /* total request timeout in seconds, 0 uses libcurl default */
+} gh_client_options_t;
+
+/**
  * Contains the states to choose from when listing objects.
  */
 enum gh_item_list_state {
@@ -191,22 +209,31 @@ typedef struct {
 } gh_client_commits_list_opts_t;
 
 /**
- * Initialize the library.
+ * Create a client for one account. Each client owns its own connection and
+ * credentials, so a process may create one client per account. A client must
+ * only be used by one thread at a time. Returns NULL on failure.
  */
-int
-gh_client_init(const char *token);
+gh_client_t*
+gh_client_new(const gh_client_options_t *opts);
 
 /**
- * Set verbose mode for curl.
+ * Free a client and its connection.
  */
 void
-gh_client_set_verbose(int verbose);
+gh_client_free(gh_client_t *client);
 
 /**
- * Free the memory used in the client response.
+ * Enable or disable verbose libcurl output for this client.
  */
 void
-gh_client_set_user_agent(const char *ua);
+gh_client_set_verbose(gh_client_t *client, int verbose);
+
+/**
+ * Set the total request timeout in seconds for this client. A value of 0
+ * leaves the libcurl default (no timeout).
+ */
+void
+gh_client_set_timeout(gh_client_t *client, long timeout);
 
 /**
  * Free the memory used in the client response.
@@ -225,21 +252,21 @@ gh_client_response_ok(const gh_client_response_t *response);
  * memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_octocat_says();
+gh_client_octocat_says(gh_client_t *client);
 
 /**
  * Retrieve a list of repos for the given organization. The response memory
  * needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_list_by_org_name(const char *owner,
+gh_client_repo_list_by_org_name(gh_client_t *client, const char *owner,
                                 const gh_client_req_list_opts_t *opts);
 
 /**
  * Retrieves the details for the given repository.
  */
 gh_client_response_t*
-gh_client_repo_get(const char *owner, const char *repo,
+gh_client_repo_get(gh_client_t *client, const char *owner, const char *repo,
                    const gh_client_req_list_opts_t *opts);
 
 /**
@@ -248,7 +275,7 @@ gh_client_repo_get(const char *owner, const char *repo,
  * data argument must be JSON and include the "name" field.
  */
 gh_client_response_t*
-gh_client_repo_create(const char *owner, const char *data);
+gh_client_repo_create(gh_client_t *client, const char *owner, const char *data);
 
 /**
  * Create a repository for the authenticated user.
@@ -256,7 +283,7 @@ gh_client_repo_create(const char *owner, const char *data);
  * data argument must be JSON and include the "name" field.
  */
 gh_client_response_t*
-gh_client_repo_create_personal(const char *data);
+gh_client_repo_create_personal(gh_client_t *client, const char *data);
 
 /**
  * Create a repository from a template repository.
@@ -264,7 +291,7 @@ gh_client_repo_create_personal(const char *data);
  * data argument must be JSON and include the "name" field.
  */
 gh_client_response_t*
-gh_client_repo_create_from_template(const char *template_owner,
+gh_client_repo_create_from_template(gh_client_t *client, const char *template_owner,
                                     const char *template_repo,
                                     const char *data);
 
@@ -279,20 +306,20 @@ gh_client_repo_create_from_template(const char *template_owner,
  *  "has_projects":true,"has_wiki":true}
  */
 gh_client_response_t*
-gh_client_repo_update(const char *owner, const char *repo, const char *data);
+gh_client_repo_update(gh_client_t *client, const char *owner, const char *repo, const char *data);
 
 /**
  * Delete a repository. The response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_delete(const char *owner, const char *repo);
+gh_client_repo_delete(gh_client_t *client, const char *owner, const char *repo);
 
 /**
  * Lists languages used in the given repository. The response memory
  * needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_languages_list(const char *owner, const char *repo,
+gh_client_repo_languages_list(gh_client_t *client, const char *owner, const char *repo,
                               const gh_client_req_list_opts_t *opts);
 
 /**
@@ -300,7 +327,7 @@ gh_client_repo_languages_list(const char *owner, const char *repo,
  * needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_releases_list(const char *owner, const char *repo,
+gh_client_repo_releases_list(gh_client_t *client, const char *owner, const char *repo,
                              const gh_client_req_list_opts_t *opts);
 
 /**
@@ -308,14 +335,14 @@ gh_client_repo_releases_list(const char *owner, const char *repo,
  * needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_releases_latest(const char *owner, const char *repo);
+gh_client_repo_releases_latest(gh_client_t *client, const char *owner, const char *repo);
 
 /**
  * Retrieve a release by the given tag. The response memory needs to be freed
  * by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_release_by_tag(const char *owner, const char *repo,
+gh_client_repo_release_by_tag(gh_client_t *client, const char *owner, const char *repo,
                               const char *tag);
 
 /**
@@ -323,7 +350,7 @@ gh_client_repo_release_by_tag(const char *owner, const char *repo,
  * the caller. 
  */
 gh_client_response_t*
-gh_client_repo_release_by_id(const char *owner, const char *repo,
+gh_client_repo_release_by_id(gh_client_t *client, const char *owner, const char *repo,
                              const unsigned int id);
 
 /**
@@ -331,7 +358,7 @@ gh_client_repo_release_by_id(const char *owner, const char *repo,
  * response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_create(const char *owner, const char *repo,
+gh_client_repo_release_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data);
 
 /**
@@ -344,7 +371,7 @@ gh_client_repo_release_create(const char *owner, const char *repo,
  *  "body":"Description of the release","draft":false,"prerelease":false}
  */
 gh_client_response_t*
-gh_client_repo_release_update(const char *owner, const char *repo,
+gh_client_repo_release_update(gh_client_t *client, const char *owner, const char *repo,
                               const unsigned int id, const char *data);
 
 /**
@@ -352,7 +379,7 @@ gh_client_repo_release_update(const char *owner, const char *repo,
  * memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_delete(const char *owner, const char *repo,
+gh_client_repo_release_delete(gh_client_t *client, const char *owner, const char *repo,
                               const unsigned int id);
 
 /**
@@ -367,7 +394,7 @@ gh_client_repo_release_delete(const char *owner, const char *repo,
  *  "configuration_file_path":".github/custom_release_config.yml"}
  */
 gh_client_response_t*
-gh_client_repo_release_gen_notes(const char *owner, const char *repo,
+gh_client_repo_release_gen_notes(gh_client_t *client, const char *owner, const char *repo,
                                  const char *data);
 
 /**
@@ -375,7 +402,7 @@ gh_client_repo_release_gen_notes(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_assets_list(const char *owner, const char *repo,
+gh_client_repo_release_assets_list(gh_client_t *client, const char *owner, const char *repo,
                                    const unsigned int id,
                                    const gh_client_req_list_opts_t *opts);
 
@@ -384,7 +411,7 @@ gh_client_repo_release_assets_list(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_asset_get(const char *owner, const char *repo,
+gh_client_repo_release_asset_get(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int id);
 
 /**
@@ -392,7 +419,7 @@ gh_client_repo_release_asset_get(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_asset_update(const char *owner, const char *repo,
+gh_client_repo_release_asset_update(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int asset_id,
                                   const char *data);
 
@@ -401,7 +428,7 @@ gh_client_repo_release_asset_update(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_asset_delete(const char *owner, const char *repo,
+gh_client_repo_release_asset_delete(gh_client_t *client, const char *owner, const char *repo,
                                  const unsigned int asset_id);
 
 /**
@@ -409,7 +436,7 @@ gh_client_repo_release_asset_delete(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
+gh_client_repo_release_asset_upload(gh_client_t *client, const char *upload_url, const char *name,
                                  const char *label, const char *file_path);
 
 /**
@@ -417,7 +444,7 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_stargasers_list(const char *owner, const char *repo,
+gh_client_repo_stargasers_list(gh_client_t *client, const char *owner, const char *repo,
                                const gh_client_commits_list_opts_t *opts);
 
 /**
@@ -425,7 +452,7 @@ gh_client_repo_stargasers_list(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_commits_list(const char *owner, const char *repo,
+gh_client_repo_commits_list(gh_client_t *client, const char *owner, const char *repo,
                             const gh_client_commits_list_opts_t *opts);
 
 /**
@@ -433,14 +460,14 @@ gh_client_repo_commits_list(const char *owner, const char *repo,
  * caller.
  */
 gh_client_response_t*
-gh_client_repo_commit_get(const char *owner, const char *repo,
+gh_client_repo_commit_get(gh_client_t *client, const char *owner, const char *repo,
                           const char *sha);
 
 /**
  * Compare 2 commits. The response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_commits_compare(const char *owner, const char *repo,
+gh_client_repo_commits_compare(gh_client_t *client, const char *owner, const char *repo,
                                const char *base, const char *head);
 
 /**
@@ -448,7 +475,7 @@ gh_client_repo_commits_compare(const char *owner, const char *repo,
  * memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_pr_commits_list(const char *owner, const char *repo,
+gh_client_repo_pr_commits_list(gh_client_t *client, const char *owner, const char *repo,
                                const char *sha,
                                const gh_client_req_list_opts_t *opts);
 
@@ -457,7 +484,7 @@ gh_client_repo_pr_commits_list(const char *owner, const char *repo,
  * response memory needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_branches_list(const char *owner, const char *repo,
+gh_client_repo_branches_list(gh_client_t *client, const char *owner, const char *repo,
                              const gh_client_req_list_opts_t *opts);
 
 /**
@@ -465,7 +492,7 @@ gh_client_repo_branches_list(const char *owner, const char *repo,
  * caller. 
  */
 gh_client_response_t*
-gh_client_repo_branch_get(const char *owner, const char *repo,
+gh_client_repo_branch_get(gh_client_t *client, const char *owner, const char *repo,
                           const char *branch);
 
 /**
@@ -476,7 +503,7 @@ gh_client_repo_branch_get(const char *owner, const char *repo,
  * '{"new_name":"my_renamed_branch"}'
  */
 gh_client_response_t*
-gh_client_repo_branch_rename(const char *owner, const char *repo,
+gh_client_repo_branch_rename(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch, const char *data);
 
 /**
@@ -487,7 +514,7 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
  * '{"branch":"<branch-name>"}'
  */
 gh_client_response_t*
-gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
+gh_client_repo_branch_sync_upstream(gh_client_t *client, const char *owner, const char *repo,
                                     const char *data);
 
 /**
@@ -498,7 +525,7 @@ gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
  *   "commit_message":"Shipped cool_feature!"}'
  */
 gh_client_response_t*
-gh_client_repo_branch_merge(const char *owner, const char *repo,
+gh_client_repo_branch_merge(gh_client_t *client, const char *owner, const char *repo,
                             const char *data);
 
 /**
@@ -507,7 +534,7 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_branch_create(const char *owner, const char *repo,
+gh_client_repo_branch_create(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch, const char *sha);
 
 /**
@@ -516,7 +543,7 @@ gh_client_repo_branch_create(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_branch_delete(const char *owner, const char *repo,
+gh_client_repo_branch_delete(gh_client_t *client, const char *owner, const char *repo,
                              const char *branch);
 
 /**
@@ -526,14 +553,14 @@ gh_client_repo_branch_delete(const char *owner, const char *repo,
  * '{"content":"<base64-content>","encoding":"base64"}'
  */
 gh_client_response_t*
-gh_client_repo_git_blob_create(const char *owner, const char *repo,
+gh_client_repo_git_blob_create(gh_client_t *client, const char *owner, const char *repo,
                                const char *data);
 
 /**
  * Retrieve a blob by sha. The response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_blob_get(const char *owner, const char *repo,
+gh_client_repo_git_blob_get(gh_client_t *client, const char *owner, const char *repo,
                             const char *sha);
 
 /**
@@ -544,7 +571,7 @@ gh_client_repo_git_blob_get(const char *owner, const char *repo,
  *   "sha":"<blob-sha>"}]}'
  */
 gh_client_response_t*
-gh_client_repo_git_tree_create(const char *owner, const char *repo,
+gh_client_repo_git_tree_create(gh_client_t *client, const char *owner, const char *repo,
                                const char *data);
 
 /**
@@ -552,7 +579,7 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
  * recursively. The response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_tree_get(const char *owner, const char *repo,
+gh_client_repo_git_tree_get(gh_client_t *client, const char *owner, const char *repo,
                             const char *sha, bool recursive);
 
 /**
@@ -563,7 +590,7 @@ gh_client_repo_git_tree_get(const char *owner, const char *repo,
  * '{"message":"<message>","tree":"<tree-sha>","parents":[]}'
  */
 gh_client_response_t*
-gh_client_repo_git_commit_create(const char *owner, const char *repo,
+gh_client_repo_git_commit_create(gh_client_t *client, const char *owner, const char *repo,
                                  const char *data);
 
 /**
@@ -571,7 +598,7 @@ gh_client_repo_git_commit_create(const char *owner, const char *repo,
  * caller.
  */
 gh_client_response_t*
-gh_client_repo_git_commit_get(const char *owner, const char *repo,
+gh_client_repo_git_commit_get(gh_client_t *client, const char *owner, const char *repo,
                               const char *sha);
 
 /**
@@ -582,7 +609,7 @@ gh_client_repo_git_commit_get(const char *owner, const char *repo,
  * '{"ref":"refs/heads/my_branch","sha":"<commit-sha>"}'
  */
 gh_client_response_t*
-gh_client_repo_git_ref_create(const char *owner, const char *repo,
+gh_client_repo_git_ref_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data);
 
 /**
@@ -591,7 +618,7 @@ gh_client_repo_git_ref_create(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_ref_delete(const char *owner, const char *repo,
+gh_client_repo_git_ref_delete(gh_client_t *client, const char *owner, const char *repo,
                               const char *ref);
 
 /**
@@ -600,7 +627,7 @@ gh_client_repo_git_ref_delete(const char *owner, const char *repo,
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_ref_get(const char *owner, const char *repo,
+gh_client_repo_git_ref_get(gh_client_t *client, const char *owner, const char *repo,
                            const char *ref);
 
 /**
@@ -609,7 +636,7 @@ gh_client_repo_git_ref_get(const char *owner, const char *repo,
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
+gh_client_repo_git_ref_matching_list(gh_client_t *client, const char *owner, const char *repo,
                                      const char *ref);
 
 /**
@@ -621,7 +648,7 @@ gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
  * '{"sha":"<commit-sha>","force":false}'
  */
 gh_client_response_t*
-gh_client_repo_git_ref_update(const char *owner, const char *repo,
+gh_client_repo_git_ref_update(gh_client_t *client, const char *owner, const char *repo,
                               const char *ref, const char *data);
 
 /**
@@ -632,14 +659,14 @@ gh_client_repo_git_ref_update(const char *owner, const char *repo,
  *   "type":"commit"}'
  */
 gh_client_response_t*
-gh_client_repo_git_tag_create(const char *owner, const char *repo,
+gh_client_repo_git_tag_create(gh_client_t *client, const char *owner, const char *repo,
                               const char *data);
 
 /**
  * Retrieve a tag by sha. The response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_git_tag_get(const char *owner, const char *repo,
+gh_client_repo_git_tag_get(gh_client_t *client, const char *owner, const char *repo,
                            const char *sha);
 
 /**
@@ -654,7 +681,7 @@ gh_client_repo_git_tag_get(const char *owner, const char *repo,
  *   "sha":"<blob-sha>"}]'
  */
 gh_client_response_t*
-gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
+gh_client_repo_branch_create_orphan(gh_client_t *client, const char *owner, const char *repo,
                                     const char *branch, const char *message,
                                     const char *tree_json);
 
@@ -663,7 +690,7 @@ gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
  * by the caller.
  */
 gh_client_response_t*
-gh_client_repo_pull_request_list(const char *owner, const char *repo,
+gh_client_repo_pull_request_list(gh_client_t *client, const char *owner, const char *repo,
                                  const gh_client_pull_req_opts_t *opts);
 
 /**
@@ -671,7 +698,7 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
  * response memory needs to be freed by the caller. 
  */
 gh_client_response_t*
-gh_client_repo_pull_request_get(const char *owner, const char *repo,
+gh_client_repo_pull_request_get(gh_client_t *client, const char *owner, const char *repo,
                                 const unsigned int id,
                                 const gh_client_pull_req_opts_t *opts);
 
@@ -682,7 +709,7 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
  * '{"title":"<title>","head":"<branch>","base":"<branch>","body":"<body>"}'
  */
 gh_client_response_t*
-gh_client_repo_pull_request_create(const char *owner, const char *repo,
+gh_client_repo_pull_request_create(gh_client_t *client, const char *owner, const char *repo,
                                    const char *data);
 
 /**
@@ -692,7 +719,7 @@ gh_client_repo_pull_request_create(const char *owner, const char *repo,
  * '{"title":"<title>","body":"<body>","state":"open","base":"<branch>"}'
  */
 gh_client_response_t*
-gh_client_repo_pull_request_update(const char *owner, const char *repo,
+gh_client_repo_pull_request_update(gh_client_t *client, const char *owner, const char *repo,
                                    const unsigned int id, const char *data);
 
 /**
@@ -700,7 +727,7 @@ gh_client_repo_pull_request_update(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
+gh_client_repo_pull_request_files_list(gh_client_t *client, const char *owner, const char *repo,
                                        const unsigned int id,
                                        const gh_client_req_list_opts_t *opts);
 
@@ -710,7 +737,7 @@ gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
+gh_client_repo_pull_request_merged_get(gh_client_t *client, const char *owner, const char *repo,
                                        const unsigned int id);
 
 /**
@@ -722,7 +749,7 @@ gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
  *   "sha":"<sha>","merge_method":"merge"}'
  */
 gh_client_response_t*
-gh_client_repo_pull_request_merge(const char *owner, const char *repo,
+gh_client_repo_pull_request_merge(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int id, const char *data);
 
 /**
@@ -730,28 +757,28 @@ gh_client_repo_pull_request_merge(const char *owner, const char *repo,
  * memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_logged_in_get();
+gh_client_user_logged_in_get(gh_client_t *client);
 
 /**
  * Retrieve account information for the given username. The response memory
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_by_id_get(const char *username);
+gh_client_user_by_id_get(gh_client_t *client, const char *username);
 
 /**
  * Retrieve hovercard for the given username. The response memory needs to be
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_by_id_hovercard_get(const char *username);
+gh_client_user_by_id_hovercard_get(gh_client_t *client, const char *username);
 
 /**
  * Retrieve a list of blocked users for the currently logged in user. The
  * response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts);
+gh_client_user_blocked_list(gh_client_t *client, const gh_client_req_list_opts_t *opts);
 
 /**
  * Checks if the given username is blocked by the currently logged in user. If
@@ -760,42 +787,42 @@ gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts);
  * by the caller.
  */
 gh_client_response_t*
-gh_client_user_blocked_by_id(const char *username);
+gh_client_user_blocked_by_id(gh_client_t *client, const char *username);
 
 /**
  * Blocks a user by the given id. The response memory needs to be freed by the
  * caller.
  */
 gh_client_response_t*
-gh_client_user_block_by_id(const char *username);
+gh_client_user_block_by_id(gh_client_t *client, const char *username);
 
 /**
  * Unblocks a user by the given id. The response memory needs to be freed by
  * the caller.
  */
 gh_client_response_t*
-gh_client_user_unblock_by_id(const char *username);
+gh_client_user_unblock_by_id(gh_client_t *client, const char *username);
 
 /**
  * Retrieve the list of followers for the logged in user. The response memory
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_followers_list(const gh_client_req_list_opts_t *opts);
+gh_client_user_followers_list(gh_client_t *client, const gh_client_req_list_opts_t *opts);
 
 /**
  * Retrieve rate limit information for the authenticated user. The response
  * memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_rate_limit_info();
+gh_client_user_rate_limit_info(gh_client_t *client);
 
 /**
  * Retrieve the list of stars for the given user. The response memory needs to
  * be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_stars_list(const char *user,
+gh_client_user_stars_list(gh_client_t *client, const char *user,
                           const gh_client_req_list_opts_t *opts);
 
                           /**
@@ -803,7 +830,7 @@ gh_client_user_stars_list(const char *user,
  * needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_user_repositories_list(const char *user,
+gh_client_user_repositories_list(gh_client_t *client, const char *user,
                                  const gh_client_req_list_opts_t *opts);
 
 /**
@@ -811,14 +838,14 @@ gh_client_user_repositories_list(const char *user,
  * the caller.
  */
 gh_client_response_t*
-gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts);
+gh_client_issues_for_user_list(gh_client_t *client, const gh_client_issues_req_opts_t *opts);
 
 /**
  * List issues for the given repository. The response memory needs to be freed
  * by the caller.
  */
 gh_client_response_t*
-gh_client_issues_by_repo_list(const char *owner, const char *repo,
+gh_client_issues_by_repo_list(gh_client_t *client, const char *owner, const char *repo,
                               const gh_client_issues_req_opts_t *opts);
 
 /**
@@ -832,14 +859,14 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
  *  "assignees":["octocat"],"milestone":1,"labels":["bug"]}
  */
 gh_client_response_t*
-gh_client_issue_create(const char *owner, const char *repo, const char *data);
+gh_client_issue_create(gh_client_t *client, const char *owner, const char *repo, const char *data);
 
 /**
  * Retrieve the issue based on the given id. The response memory needs to be
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_issue_get(const char *owner, const char *repo,
+gh_client_issue_get(gh_client_t *client, const char *owner, const char *repo,
                     const int unsigned id);
 
 /**
@@ -852,7 +879,7 @@ gh_client_issue_get(const char *owner, const char *repo,
  *  "assignees":["octocat"],"milestone":1,"state":"open","labels":["bug"]}
  */
 gh_client_response_t*
-gh_client_issue_update(const char *owner, const char *repo,
+gh_client_issue_update(gh_client_t *client, const char *owner, const char *repo,
                        const int unsigned id, const char *data);
 
 /**
@@ -867,7 +894,7 @@ gh_client_issue_update(const char *owner, const char *repo,
  * status codes.
  */
 gh_client_response_t*
-gh_client_issue_lock(const char *owner, const char *repo,
+gh_client_issue_lock(gh_client_t *client, const char *owner, const char *repo,
                      const int unsigned id, const char *data);
 
 /**
@@ -878,7 +905,7 @@ gh_client_issue_lock(const char *owner, const char *repo,
  * status codes.
  */
 gh_client_response_t*
-gh_client_issue_unlock(const char *owner, const char *repo,
+gh_client_issue_unlock(gh_client_t *client, const char *owner, const char *repo,
                        const int unsigned id);
 
 /**
@@ -886,7 +913,7 @@ gh_client_issue_unlock(const char *owner, const char *repo,
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_events_by_org_list(const char *owner,
+gh_client_events_by_org_list(gh_client_t *client, const char *owner,
                              const gh_client_issues_req_opts_t *opts);
 
 /**
@@ -894,7 +921,7 @@ gh_client_events_by_org_list(const char *owner,
  * caller.
  */
 gh_client_response_t*
-gh_client_events_by_user_list(const char *user,
+gh_client_events_by_user_list(gh_client_t *client, const char *user,
                               const gh_client_issues_req_opts_t *opts);
 
 /**
@@ -902,40 +929,40 @@ gh_client_events_by_user_list(const char *user,
  * response memory needs to be freed by the caller.
  */
 gh_client_response_t*
-gh_client_actions_billing_by_org(const char *org);
+gh_client_actions_billing_by_org(gh_client_t *client, const char *org);
 
 /**
  * Retrieve all community metrics for the given repository.
  */
 gh_client_response_t*
-gh_client_metrics_community_profile(const char *owner, const char *repo);
+gh_client_metrics_community_profile(gh_client_t *client, const char *owner, const char *repo);
 
 /**
  * Retrieve total number of clones and breakdown per day or week for the last
  * 14 days. Valid values for interval are: "day", "week".
  */
 gh_client_response_t*
-gh_client_metrics_repository_clones(const char *owner, const char *repo,
+gh_client_metrics_repository_clones(gh_client_t *client, const char *owner, const char *repo,
                                     const char *interval);
 
 /**
  * Retrieve the top 10 popular contents over the last 14 days.
  */
 gh_client_response_t*
-gh_client_metrics_top_referral_paths(const char *owner, const char *repo);
+gh_client_metrics_top_referral_paths(gh_client_t *client, const char *owner, const char *repo);
 
 /**
  * Retrieve the top referrers over the last 14 days.
  */
 gh_client_response_t*
-gh_client_metrics_top_referral_sources(const char *owner, const char *repo);
+gh_client_metrics_top_referral_sources(gh_client_t *client, const char *owner, const char *repo);
 
 /**
  * Retrieve total number of page views and breakdown per day or week for the
  * last 14 days. Valid values for interval are: "day", "week".
  */
 gh_client_response_t*
-gh_client_metrics_page_views(const char *owner, const char *repo,
+gh_client_metrics_page_views(gh_client_t *client, const char *owner, const char *repo,
                              const char *interval);
 
 /**
@@ -943,20 +970,14 @@ gh_client_metrics_page_views(const char *owner, const char *repo,
  * caller.
  */
 gh_client_response_t*
-gh_client_codes_of_conduct_list();
+gh_client_codes_of_conduct_list(gh_client_t *client);
 
 /**
  * Retrieve a code of conduct by the given key. The response memory needs to be
  * freed by the caller.
  */
 gh_client_response_t*
-gh_client_code_of_conduct_get_by_key(const char *key);
-
-/**
- * Free the memory used by the client.
- */
-void
-gh_client_free();
+gh_client_code_of_conduct_get_by_key(gh_client_t *client, const char *key);
 
 #endif /** end __CLIENT_H */
 #ifdef __cplusplus

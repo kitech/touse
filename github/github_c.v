@@ -9,123 +9,123 @@ fn C.curl_easy_setopt(curl voidptr, option int, ...) int
 fn C.curl_easy_perform(curl voidptr) int
 fn C.curl_easy_strerror(code int) &char
 
-// 初始化
-fn C.gh_client_init(token &char) int
-fn C.gh_client_set_user_agent(ua &char)
-fn C.gh_client_set_verbose(verbose int)
-fn C.gh_client_free()
+// 客户端控制（libcurl 全局状态在库加载时自动初始化）
+fn C.gh_client_new(opts voidptr) voidptr
+fn C.gh_client_free(client voidptr)
+fn C.gh_client_set_verbose(client voidptr, verbose int)
+fn C.gh_client_set_timeout(client voidptr, timeout i64)
 fn C.gh_client_response_free(res &Response)
 
 // Octocat
-fn C.gh_client_octocat_says() &Response
+fn C.gh_client_octocat_says(client voidptr) &Response
 
 // Repo
-fn C.gh_client_repo_list_by_org_name(owner &char, opts &ReqListOpts) &Response
-fn C.gh_client_repo_get(owner &char, repo &char, opts &ReqListOpts) &Response
-fn C.gh_client_repo_create(owner &char, data &char) &Response
-fn C.gh_client_repo_create_personal(data &char) &Response
-fn C.gh_client_repo_create_from_template(template_owner &char, template_repo &char, data &char) &Response
-fn C.gh_client_repo_update(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_delete(owner &char, repo &char) &Response
-fn C.gh_client_repo_languages_list(owner &char, repo &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_list_by_org_name(client voidptr, owner &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_get(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_create(client voidptr, owner &char, data &char) &Response
+fn C.gh_client_repo_create_personal(client voidptr, data &char) &Response
+fn C.gh_client_repo_create_from_template(client voidptr, template_owner &char, template_repo &char, data &char) &Response
+fn C.gh_client_repo_update(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_delete(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_repo_languages_list(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
 
 // Release
-fn C.gh_client_repo_releases_list(owner &char, repo &char, opts &ReqListOpts) &Response
-fn C.gh_client_repo_releases_latest(owner &char, repo &char) &Response
-fn C.gh_client_repo_release_by_tag(owner &char, repo &char, tag &char) &Response
-fn C.gh_client_repo_release_by_id(owner &char, repo &char, id u32) &Response
-fn C.gh_client_repo_release_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_release_update(owner &char, repo &char, id u32, data &char) &Response
-fn C.gh_client_repo_release_delete(owner &char, repo &char, id u32) &Response
-fn C.gh_client_repo_release_gen_notes(owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_releases_list(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_releases_latest(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_repo_release_by_tag(client voidptr, owner &char, repo &char, tag &char) &Response
+fn C.gh_client_repo_release_by_id(client voidptr, owner &char, repo &char, id u32) &Response
+fn C.gh_client_repo_release_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_release_update(client voidptr, owner &char, repo &char, id u32, data &char) &Response
+fn C.gh_client_repo_release_delete(client voidptr, owner &char, repo &char, id u32) &Response
+fn C.gh_client_repo_release_gen_notes(client voidptr, owner &char, repo &char, data &char) &Response
 
 // Asset
-fn C.gh_client_repo_release_assets_list(owner &char, repo &char, id u32, opts &ReqListOpts) &Response
-fn C.gh_client_repo_release_asset_get(owner &char, repo &char, id u32) &Response
-fn C.gh_client_repo_release_asset_update(owner &char, repo &char, asset_id u32, data &char) &Response
-fn C.gh_client_repo_release_asset_delete(owner &char, repo &char, asset_id u32) &Response
-fn C.gh_client_repo_release_asset_upload(upload_url &char, name &char, label &char, file_path &char) &Response
+fn C.gh_client_repo_release_assets_list(client voidptr, owner &char, repo &char, id u32, opts &ReqListOpts) &Response
+fn C.gh_client_repo_release_asset_get(client voidptr, owner &char, repo &char, id u32) &Response
+fn C.gh_client_repo_release_asset_update(client voidptr, owner &char, repo &char, asset_id u32, data &char) &Response
+fn C.gh_client_repo_release_asset_delete(client voidptr, owner &char, repo &char, asset_id u32) &Response
+fn C.gh_client_repo_release_asset_upload(client voidptr, upload_url &char, name &char, label &char, file_path &char) &Response
 
 // Commits
-fn C.gh_client_repo_stargasers_list(owner &char, repo &char, opts &CommitsListOpts) &Response
-fn C.gh_client_repo_commits_list(owner &char, repo &char, opts &CommitsListOpts) &Response
-fn C.gh_client_repo_commit_get(owner &char, repo &char, sha &char) &Response
-fn C.gh_client_repo_commits_compare(owner &char, repo &char, base &char, head &char) &Response
-fn C.gh_client_repo_pr_commits_list(owner &char, repo &char, sha &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_stargasers_list(client voidptr, owner &char, repo &char, opts &CommitsListOpts) &Response
+fn C.gh_client_repo_commits_list(client voidptr, owner &char, repo &char, opts &CommitsListOpts) &Response
+fn C.gh_client_repo_commit_get(client voidptr, owner &char, repo &char, sha &char) &Response
+fn C.gh_client_repo_commits_compare(client voidptr, owner &char, repo &char, base &char, head &char) &Response
+fn C.gh_client_repo_pr_commits_list(client voidptr, owner &char, repo &char, sha &char, opts &ReqListOpts) &Response
 
 // Branch
-fn C.gh_client_repo_branches_list(owner &char, repo &char, opts &ReqListOpts) &Response
-fn C.gh_client_repo_branch_get(owner &char, repo &char, branch &char) &Response
-fn C.gh_client_repo_branch_rename(owner &char, repo &char, branch &char, data &char) &Response
-fn C.gh_client_repo_branch_sync_upstream(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_branch_merge(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_branch_create(owner &char, repo &char, branch &char, sha &char) &Response
-fn C.gh_client_repo_branch_delete(owner &char, repo &char, branch &char) &Response
-fn C.gh_client_repo_branch_create_orphan(owner &char, repo &char, branch &char, message &char, tree_json &char) &Response
+fn C.gh_client_repo_branches_list(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
+fn C.gh_client_repo_branch_get(client voidptr, owner &char, repo &char, branch &char) &Response
+fn C.gh_client_repo_branch_rename(client voidptr, owner &char, repo &char, branch &char, data &char) &Response
+fn C.gh_client_repo_branch_sync_upstream(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_branch_merge(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_branch_create(client voidptr, owner &char, repo &char, branch &char, sha &char) &Response
+fn C.gh_client_repo_branch_delete(client voidptr, owner &char, repo &char, branch &char) &Response
+fn C.gh_client_repo_branch_create_orphan(client voidptr, owner &char, repo &char, branch &char, message &char, tree_json &char) &Response
 
 // Git Data
-fn C.gh_client_repo_git_blob_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_git_blob_get(owner &char, repo &char, sha &char) &Response
-fn C.gh_client_repo_git_tree_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_git_tree_get(owner &char, repo &char, sha &char, recursive bool) &Response
-fn C.gh_client_repo_git_commit_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_git_commit_get(owner &char, repo &char, sha &char) &Response
-fn C.gh_client_repo_git_ref_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_git_ref_delete(owner &char, repo &char, ref_name &char) &Response
-fn C.gh_client_repo_git_ref_get(owner &char, repo &char, ref_name &char) &Response
-fn C.gh_client_repo_git_ref_matching_list(owner &char, repo &char, ref_name &char) &Response
-fn C.gh_client_repo_git_ref_update(owner &char, repo &char, ref_name &char, data &char) &Response
-fn C.gh_client_repo_git_tag_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_git_tag_get(owner &char, repo &char, sha &char) &Response
+fn C.gh_client_repo_git_blob_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_blob_get(client voidptr, owner &char, repo &char, sha &char) &Response
+fn C.gh_client_repo_git_tree_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_tree_get(client voidptr, owner &char, repo &char, sha &char, recursive bool) &Response
+fn C.gh_client_repo_git_commit_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_commit_get(client voidptr, owner &char, repo &char, sha &char) &Response
+fn C.gh_client_repo_git_ref_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_ref_delete(client voidptr, owner &char, repo &char, ref_name &char) &Response
+fn C.gh_client_repo_git_ref_get(client voidptr, owner &char, repo &char, ref_name &char) &Response
+fn C.gh_client_repo_git_ref_matching_list(client voidptr, owner &char, repo &char, ref_name &char) &Response
+fn C.gh_client_repo_git_ref_update(client voidptr, owner &char, repo &char, ref_name &char, data &char) &Response
+fn C.gh_client_repo_git_tag_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_tag_get(client voidptr, owner &char, repo &char, sha &char) &Response
 
 // Pull Request
-fn C.gh_client_repo_pull_request_list(owner &char, repo &char, opts &PullReqOpts) &Response
-fn C.gh_client_repo_pull_request_get(owner &char, repo &char, id u32, opts &PullReqOpts) &Response
-fn C.gh_client_repo_pull_request_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_repo_pull_request_update(owner &char, repo &char, id u32, data &char) &Response
-fn C.gh_client_repo_pull_request_files_list(owner &char, repo &char, id u32, opts &ReqListOpts) &Response
-fn C.gh_client_repo_pull_request_merged_get(owner &char, repo &char, id u32) &Response
-fn C.gh_client_repo_pull_request_merge(owner &char, repo &char, id u32, data &char) &Response
+fn C.gh_client_repo_pull_request_list(client voidptr, owner &char, repo &char, opts &PullReqOpts) &Response
+fn C.gh_client_repo_pull_request_get(client voidptr, owner &char, repo &char, id u32, opts &PullReqOpts) &Response
+fn C.gh_client_repo_pull_request_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_pull_request_update(client voidptr, owner &char, repo &char, id u32, data &char) &Response
+fn C.gh_client_repo_pull_request_files_list(client voidptr, owner &char, repo &char, id u32, opts &ReqListOpts) &Response
+fn C.gh_client_repo_pull_request_merged_get(client voidptr, owner &char, repo &char, id u32) &Response
+fn C.gh_client_repo_pull_request_merge(client voidptr, owner &char, repo &char, id u32, data &char) &Response
 
 // User
-fn C.gh_client_user_logged_in_get() &Response
-fn C.gh_client_user_by_id_get(username &char) &Response
-fn C.gh_client_user_by_id_hovercard_get(username &char) &Response
-fn C.gh_client_user_blocked_list(opts &ReqListOpts) &Response
-fn C.gh_client_user_blocked_by_id(username &char) &Response
-fn C.gh_client_user_block_by_id(username &char) &Response
-fn C.gh_client_user_unblock_by_id(username &char) &Response
-fn C.gh_client_user_followers_list(opts &ReqListOpts) &Response
-fn C.gh_client_user_rate_limit_info() &Response
-fn C.gh_client_user_stars_list(user &char, opts &ReqListOpts) &Response
-fn C.gh_client_user_repositories_list(user &char, opts &ReqListOpts) &Response
+fn C.gh_client_user_logged_in_get(client voidptr) &Response
+fn C.gh_client_user_by_id_get(client voidptr, username &char) &Response
+fn C.gh_client_user_by_id_hovercard_get(client voidptr, username &char) &Response
+fn C.gh_client_user_blocked_list(client voidptr, opts &ReqListOpts) &Response
+fn C.gh_client_user_blocked_by_id(client voidptr, username &char) &Response
+fn C.gh_client_user_block_by_id(client voidptr, username &char) &Response
+fn C.gh_client_user_unblock_by_id(client voidptr, username &char) &Response
+fn C.gh_client_user_followers_list(client voidptr, opts &ReqListOpts) &Response
+fn C.gh_client_user_rate_limit_info(client voidptr) &Response
+fn C.gh_client_user_stars_list(client voidptr, user &char, opts &ReqListOpts) &Response
+fn C.gh_client_user_repositories_list(client voidptr, user &char, opts &ReqListOpts) &Response
 
 // Issues
-fn C.gh_client_issues_for_user_list(opts &IssuesReqOpts) &Response
-fn C.gh_client_issues_by_repo_list(owner &char, repo &char, opts &IssuesReqOpts) &Response
-fn C.gh_client_issue_create(owner &char, repo &char, data &char) &Response
-fn C.gh_client_issue_get(owner &char, repo &char, id u32) &Response
-fn C.gh_client_issue_update(owner &char, repo &char, id u32, data &char) &Response
-fn C.gh_client_issue_lock(owner &char, repo &char, id u32, data &char) &Response
-fn C.gh_client_issue_unlock(owner &char, repo &char, id u32) &Response
+fn C.gh_client_issues_for_user_list(client voidptr, opts &IssuesReqOpts) &Response
+fn C.gh_client_issues_by_repo_list(client voidptr, owner &char, repo &char, opts &IssuesReqOpts) &Response
+fn C.gh_client_issue_create(client voidptr, owner &char, repo &char, data &char) &Response
+fn C.gh_client_issue_get(client voidptr, owner &char, repo &char, id u32) &Response
+fn C.gh_client_issue_update(client voidptr, owner &char, repo &char, id u32, data &char) &Response
+fn C.gh_client_issue_lock(client voidptr, owner &char, repo &char, id u32, data &char) &Response
+fn C.gh_client_issue_unlock(client voidptr, owner &char, repo &char, id u32) &Response
 
 // Events
-fn C.gh_client_events_by_org_list(owner &char, opts &IssuesReqOpts) &Response
-fn C.gh_client_events_by_user_list(user &char, opts &IssuesReqOpts) &Response
+fn C.gh_client_events_by_org_list(client voidptr, owner &char, opts &IssuesReqOpts) &Response
+fn C.gh_client_events_by_user_list(client voidptr, user &char, opts &IssuesReqOpts) &Response
 
 // Actions
-fn C.gh_client_actions_billing_by_org(org &char) &Response
+fn C.gh_client_actions_billing_by_org(client voidptr, org &char) &Response
 
 // Metrics
-fn C.gh_client_metrics_community_profile(owner &char, repo &char) &Response
-fn C.gh_client_metrics_repository_clones(owner &char, repo &char, interval &char) &Response
-fn C.gh_client_metrics_top_referral_paths(owner &char, repo &char) &Response
-fn C.gh_client_metrics_top_referral_sources(owner &char, repo &char) &Response
-fn C.gh_client_metrics_page_views(owner &char, repo &char, interval &char) &Response
+fn C.gh_client_metrics_community_profile(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_metrics_repository_clones(client voidptr, owner &char, repo &char, interval &char) &Response
+fn C.gh_client_metrics_top_referral_paths(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_metrics_top_referral_sources(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_metrics_page_views(client voidptr, owner &char, repo &char, interval &char) &Response
 
 // Codes of conduct
-fn C.gh_client_codes_of_conduct_list() &Response
-fn C.gh_client_code_of_conduct_get_by_key(key &char) &Response
+fn C.gh_client_codes_of_conduct_list(client voidptr) &Response
+fn C.gh_client_code_of_conduct_get_by_key(client voidptr, key &char) &Response
 
 pub struct RateLimitData {
     limit      u64
@@ -213,7 +213,6 @@ pub enum IssueSortOptions {
 }
 
 pub struct Response {
-    pub:
     resp      &char
     err_msg   &char
     size      usize
@@ -286,21 +285,53 @@ fn cstring_to_string(cstr &char) string {
     return unsafe { tos_clone(&u8(cstr)) }
 }
 
-// 初始化/释放
-pub fn init(token string) int {
-    return C.gh_client_init(&char(token.str))
+// 每个账号/线程一个 Client，各自独占连接与凭证
+pub struct Client {
+mut:
+    ptr voidptr
 }
 
-pub fn set_user_agent(ua string) {
-    C.gh_client_set_user_agent(&char(ua.str))
+// 与 C 侧 gh_client_options_t 布局一致
+pub struct ClientOptions {
+pub mut:
+    token      &char
+    user_agent &char
+    verbose    int
+    timeout    i64
 }
 
-pub fn free() {
-    C.gh_client_free()
+// 创建客户端：token 必填，user_agent 为空时由 C 侧回退默认值
+pub fn new_client(token string, user_agent string) &Client {
+    opts := ClientOptions{
+        token: &char(token.str)
+        user_agent: &char(user_agent.str)
+        verbose: 0
+        timeout: 0
+    }
+    return &Client{
+        ptr: C.gh_client_new(voidptr(&opts))
+    }
 }
 
-pub fn response_free(res &Response) {
-    C.gh_client_response_free(res)
+pub fn (c &Client) free() {
+    if c.ptr != 0 {
+        C.gh_client_free(c.ptr)
+    }
+}
+
+pub fn (c &Client) set_verbose(verbose bool) {
+    C.gh_client_set_verbose(c.ptr, if verbose { 1 } else { 0 })
+}
+
+// 0 表示使用 libcurl 默认（无超时）
+pub fn (c &Client) set_timeout(seconds i64) {
+    C.gh_client_set_timeout(c.ptr, seconds)
+}
+
+pub fn (r &Response) freeit() {
+    if !isnil(r) {
+        C.gh_client_response_free(r)
+    }
 }
 
 // 是否成功（2xx）
@@ -309,6 +340,26 @@ pub fn (r &Response) ok() bool {
         return false
     }
     return r.resp_code >= 200 && r.resp_code < 300
+}
+
+pub fn (r &Response) is_err() bool {
+    return !r.ok()
+}
+
+// HTTP 状态码
+pub fn (r &Response) code() int {
+    if isnil(r) {
+        return 0
+    }
+    return int(r.resp_code)
+}
+
+// 响应体大小
+pub fn (r &Response) body_size() usize {
+    if isnil(r) {
+        return 0
+    }
+    return r.size
 }
 
 // 返回 err_msg，无错误时为空字符串
@@ -335,335 +386,335 @@ pub fn strip_prefix(json_str string) string {
 }
 
 // Git Data 薄封装
-pub fn repo_git_blob_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_git_blob_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_git_blob_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_blob_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_git_tree_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_git_tree_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_git_tree_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_tree_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_git_commit_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_git_commit_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_git_commit_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_commit_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_git_ref_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_git_ref_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_git_ref_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_ref_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_git_ref_delete(owner string, repo string, ref_name string) &Response {
-    return C.gh_client_repo_git_ref_delete(&char(owner.str), &char(repo.str), &char(ref_name.str))
+pub fn (c &Client) repo_git_ref_delete(owner string, repo string, ref_name string) &Response {
+    return C.gh_client_repo_git_ref_delete(c.ptr, &char(owner.str), &char(repo.str), &char(ref_name.str))
 }
 
 // 孤儿分支薄封装
-pub fn branch_create_orphan(owner string, repo string, branch string, message string, tree_json string) &Response {
-    return C.gh_client_repo_branch_create_orphan(&char(owner.str), &char(repo.str), &char(branch.str), &char(message.str), &char(tree_json.str))
+pub fn (c &Client) branch_create_orphan(owner string, repo string, branch string, message string, tree_json string) &Response {
+    return C.gh_client_repo_branch_create_orphan(c.ptr, &char(owner.str), &char(repo.str), &char(branch.str), &char(message.str), &char(tree_json.str))
 }
 
-pub fn octocat_says() &Response {
-    return C.gh_client_octocat_says()
+pub fn (c &Client) octocat_says() &Response {
+    return C.gh_client_octocat_says(c.ptr)
 }
 
-pub fn repo_list_by_org_name(owner string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_list_by_org_name(&char(owner.str), opts)
+pub fn (c &Client) repo_list_by_org_name(owner string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_list_by_org_name(c.ptr, &char(owner.str), opts)
 }
 
-pub fn repo_get(owner string, repo string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_get(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_get(owner string, repo string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_get(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_create(owner string, data string) &Response {
-    return C.gh_client_repo_create(&char(owner.str), &char(data.str))
+pub fn (c &Client) repo_create(owner string, data string) &Response {
+    return C.gh_client_repo_create(c.ptr, &char(owner.str), &char(data.str))
 }
 
-pub fn repo_create_personal(data string) &Response {
-    return C.gh_client_repo_create_personal(&char(data.str))
+pub fn (c &Client) repo_create_personal(data string) &Response {
+    return C.gh_client_repo_create_personal(c.ptr, &char(data.str))
 }
 
-pub fn repo_create_from_template(template_owner string, template_repo string, data string) &Response {
-    return C.gh_client_repo_create_from_template(&char(template_owner.str), &char(template_repo.str), &char(data.str))
+pub fn (c &Client) repo_create_from_template(template_owner string, template_repo string, data string) &Response {
+    return C.gh_client_repo_create_from_template(c.ptr, &char(template_owner.str), &char(template_repo.str), &char(data.str))
 }
 
-pub fn repo_update(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_update(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_update(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_update(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_delete(owner string, repo string) &Response {
-    return C.gh_client_repo_delete(&char(owner.str), &char(repo.str))
+pub fn (c &Client) repo_delete(owner string, repo string) &Response {
+    return C.gh_client_repo_delete(c.ptr, &char(owner.str), &char(repo.str))
 }
 
-pub fn repo_languages_list(owner string, repo string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_languages_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_languages_list(owner string, repo string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_languages_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_releases_list(owner string, repo string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_releases_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_releases_list(owner string, repo string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_releases_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_releases_latest(owner string, repo string) &Response {
-    return C.gh_client_repo_releases_latest(&char(owner.str), &char(repo.str))
+pub fn (c &Client) repo_releases_latest(owner string, repo string) &Response {
+    return C.gh_client_repo_releases_latest(c.ptr, &char(owner.str), &char(repo.str))
 }
 
-pub fn repo_release_by_tag(owner string, repo string, tag string) &Response {
-    return C.gh_client_repo_release_by_tag(&char(owner.str), &char(repo.str), &char(tag.str))
+pub fn (c &Client) repo_release_by_tag(owner string, repo string, tag string) &Response {
+    return C.gh_client_repo_release_by_tag(c.ptr, &char(owner.str), &char(repo.str), &char(tag.str))
 }
 
-pub fn repo_release_by_id(owner string, repo string, id u32) &Response {
-    return C.gh_client_repo_release_by_id(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) repo_release_by_id(owner string, repo string, id u32) &Response {
+    return C.gh_client_repo_release_by_id(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn repo_release_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_release_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_release_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_release_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_release_update(owner string, repo string, id u32, data string) &Response {
-    return C.gh_client_repo_release_update(&char(owner.str), &char(repo.str), id, &char(data.str))
+pub fn (c &Client) repo_release_update(owner string, repo string, id u32, data string) &Response {
+    return C.gh_client_repo_release_update(c.ptr, &char(owner.str), &char(repo.str), id, &char(data.str))
 }
 
-pub fn repo_release_delete(owner string, repo string, id u32) &Response {
-    return C.gh_client_repo_release_delete(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) repo_release_delete(owner string, repo string, id u32) &Response {
+    return C.gh_client_repo_release_delete(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn repo_release_gen_notes(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_release_gen_notes(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_release_gen_notes(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_release_gen_notes(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_release_assets_list(owner string, repo string, id u32, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_release_assets_list(&char(owner.str), &char(repo.str), id, opts)
+pub fn (c &Client) repo_release_assets_list(owner string, repo string, id u32, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_release_assets_list(c.ptr, &char(owner.str), &char(repo.str), id, opts)
 }
 
-pub fn repo_release_asset_get(owner string, repo string, id u32) &Response {
-    return C.gh_client_repo_release_asset_get(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) repo_release_asset_get(owner string, repo string, id u32) &Response {
+    return C.gh_client_repo_release_asset_get(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn repo_release_asset_update(owner string, repo string, asset_id u32, data string) &Response {
-    return C.gh_client_repo_release_asset_update(&char(owner.str), &char(repo.str), asset_id, &char(data.str))
+pub fn (c &Client) repo_release_asset_update(owner string, repo string, asset_id u32, data string) &Response {
+    return C.gh_client_repo_release_asset_update(c.ptr, &char(owner.str), &char(repo.str), asset_id, &char(data.str))
 }
 
-pub fn repo_release_asset_delete(owner string, repo string, asset_id u32) &Response {
-    return C.gh_client_repo_release_asset_delete(&char(owner.str), &char(repo.str), asset_id)
+pub fn (c &Client) repo_release_asset_delete(owner string, repo string, asset_id u32) &Response {
+    return C.gh_client_repo_release_asset_delete(c.ptr, &char(owner.str), &char(repo.str), asset_id)
 }
 
-pub fn repo_release_asset_upload(upload_url string, name string, label string, file_path string) &Response {
-    return C.gh_client_repo_release_asset_upload(&char(upload_url.str), &char(name.str), &char(label.str), &char(file_path.str))
+pub fn (c &Client) repo_release_asset_upload(upload_url string, name string, label string, file_path string) &Response {
+    return C.gh_client_repo_release_asset_upload(c.ptr, &char(upload_url.str), &char(name.str), &char(label.str), &char(file_path.str))
 }
 
-pub fn repo_stargasers_list(owner string, repo string, opts &CommitsListOpts) &Response {
-    return C.gh_client_repo_stargasers_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_stargasers_list(owner string, repo string, opts &CommitsListOpts) &Response {
+    return C.gh_client_repo_stargasers_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_commits_list(owner string, repo string, opts &CommitsListOpts) &Response {
-    return C.gh_client_repo_commits_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_commits_list(owner string, repo string, opts &CommitsListOpts) &Response {
+    return C.gh_client_repo_commits_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_commit_get(owner string, repo string, sha string) &Response {
-    return C.gh_client_repo_commit_get(&char(owner.str), &char(repo.str), &char(sha.str))
+pub fn (c &Client) repo_commit_get(owner string, repo string, sha string) &Response {
+    return C.gh_client_repo_commit_get(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str))
 }
 
-pub fn repo_commits_compare(owner string, repo string, base string, head string) &Response {
-    return C.gh_client_repo_commits_compare(&char(owner.str), &char(repo.str), &char(base.str), &char(head.str))
+pub fn (c &Client) repo_commits_compare(owner string, repo string, base string, head string) &Response {
+    return C.gh_client_repo_commits_compare(c.ptr, &char(owner.str), &char(repo.str), &char(base.str), &char(head.str))
 }
 
-pub fn repo_pr_commits_list(owner string, repo string, sha string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_pr_commits_list(&char(owner.str), &char(repo.str), &char(sha.str), opts)
+pub fn (c &Client) repo_pr_commits_list(owner string, repo string, sha string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_pr_commits_list(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str), opts)
 }
 
-pub fn repo_branches_list(owner string, repo string, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_branches_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_branches_list(owner string, repo string, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_branches_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_branch_get(owner string, repo string, branch string) &Response {
-    return C.gh_client_repo_branch_get(&char(owner.str), &char(repo.str), &char(branch.str))
+pub fn (c &Client) repo_branch_get(owner string, repo string, branch string) &Response {
+    return C.gh_client_repo_branch_get(c.ptr, &char(owner.str), &char(repo.str), &char(branch.str))
 }
 
-pub fn repo_branch_rename(owner string, repo string, branch string, data string) &Response {
-    return C.gh_client_repo_branch_rename(&char(owner.str), &char(repo.str), &char(branch.str), &char(data.str))
+pub fn (c &Client) repo_branch_rename(owner string, repo string, branch string, data string) &Response {
+    return C.gh_client_repo_branch_rename(c.ptr, &char(owner.str), &char(repo.str), &char(branch.str), &char(data.str))
 }
 
-pub fn repo_branch_sync_upstream(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_branch_sync_upstream(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_branch_sync_upstream(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_branch_sync_upstream(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_branch_merge(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_branch_merge(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_branch_merge(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_branch_merge(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_branch_create(owner string, repo string, branch string, sha string) &Response {
-    return C.gh_client_repo_branch_create(&char(owner.str), &char(repo.str), &char(branch.str), &char(sha.str))
+pub fn (c &Client) repo_branch_create(owner string, repo string, branch string, sha string) &Response {
+    return C.gh_client_repo_branch_create(c.ptr, &char(owner.str), &char(repo.str), &char(branch.str), &char(sha.str))
 }
 
-pub fn repo_branch_delete(owner string, repo string, branch string) &Response {
-    return C.gh_client_repo_branch_delete(&char(owner.str), &char(repo.str), &char(branch.str))
+pub fn (c &Client) repo_branch_delete(owner string, repo string, branch string) &Response {
+    return C.gh_client_repo_branch_delete(c.ptr, &char(owner.str), &char(repo.str), &char(branch.str))
 }
 
-pub fn repo_git_blob_get(owner string, repo string, sha string) &Response {
-    return C.gh_client_repo_git_blob_get(&char(owner.str), &char(repo.str), &char(sha.str))
+pub fn (c &Client) repo_git_blob_get(owner string, repo string, sha string) &Response {
+    return C.gh_client_repo_git_blob_get(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str))
 }
 
-pub fn repo_git_tree_get(owner string, repo string, sha string, recursive bool) &Response {
-    return C.gh_client_repo_git_tree_get(&char(owner.str), &char(repo.str), &char(sha.str), recursive)
+pub fn (c &Client) repo_git_tree_get(owner string, repo string, sha string, recursive bool) &Response {
+    return C.gh_client_repo_git_tree_get(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str), recursive)
 }
 
-pub fn repo_git_commit_get(owner string, repo string, sha string) &Response {
-    return C.gh_client_repo_git_commit_get(&char(owner.str), &char(repo.str), &char(sha.str))
+pub fn (c &Client) repo_git_commit_get(owner string, repo string, sha string) &Response {
+    return C.gh_client_repo_git_commit_get(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str))
 }
 
-pub fn repo_git_ref_get(owner string, repo string, ref_name string) &Response {
-    return C.gh_client_repo_git_ref_get(&char(owner.str), &char(repo.str), &char(ref_name.str))
+pub fn (c &Client) repo_git_ref_get(owner string, repo string, ref_name string) &Response {
+    return C.gh_client_repo_git_ref_get(c.ptr, &char(owner.str), &char(repo.str), &char(ref_name.str))
 }
 
-pub fn repo_git_ref_matching_list(owner string, repo string, ref_name string) &Response {
-    return C.gh_client_repo_git_ref_matching_list(&char(owner.str), &char(repo.str), &char(ref_name.str))
+pub fn (c &Client) repo_git_ref_matching_list(owner string, repo string, ref_name string) &Response {
+    return C.gh_client_repo_git_ref_matching_list(c.ptr, &char(owner.str), &char(repo.str), &char(ref_name.str))
 }
 
-pub fn repo_git_ref_update(owner string, repo string, ref_name string, data string) &Response {
-    return C.gh_client_repo_git_ref_update(&char(owner.str), &char(repo.str), &char(ref_name.str), &char(data.str))
+pub fn (c &Client) repo_git_ref_update(owner string, repo string, ref_name string, data string) &Response {
+    return C.gh_client_repo_git_ref_update(c.ptr, &char(owner.str), &char(repo.str), &char(ref_name.str), &char(data.str))
 }
 
-pub fn repo_git_tag_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_git_tag_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_git_tag_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_tag_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_git_tag_get(owner string, repo string, sha string) &Response {
-    return C.gh_client_repo_git_tag_get(&char(owner.str), &char(repo.str), &char(sha.str))
+pub fn (c &Client) repo_git_tag_get(owner string, repo string, sha string) &Response {
+    return C.gh_client_repo_git_tag_get(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str))
 }
 
-pub fn repo_pull_request_list(owner string, repo string, opts &PullReqOpts) &Response {
-    return C.gh_client_repo_pull_request_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) repo_pull_request_list(owner string, repo string, opts &PullReqOpts) &Response {
+    return C.gh_client_repo_pull_request_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn repo_pull_request_get(owner string, repo string, id u32, opts &PullReqOpts) &Response {
-    return C.gh_client_repo_pull_request_get(&char(owner.str), &char(repo.str), id, opts)
+pub fn (c &Client) repo_pull_request_get(owner string, repo string, id u32, opts &PullReqOpts) &Response {
+    return C.gh_client_repo_pull_request_get(c.ptr, &char(owner.str), &char(repo.str), id, opts)
 }
 
-pub fn repo_pull_request_create(owner string, repo string, data string) &Response {
-    return C.gh_client_repo_pull_request_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) repo_pull_request_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_pull_request_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn repo_pull_request_update(owner string, repo string, id u32, data string) &Response {
-    return C.gh_client_repo_pull_request_update(&char(owner.str), &char(repo.str), id, &char(data.str))
+pub fn (c &Client) repo_pull_request_update(owner string, repo string, id u32, data string) &Response {
+    return C.gh_client_repo_pull_request_update(c.ptr, &char(owner.str), &char(repo.str), id, &char(data.str))
 }
 
-pub fn repo_pull_request_files_list(owner string, repo string, id u32, opts &ReqListOpts) &Response {
-    return C.gh_client_repo_pull_request_files_list(&char(owner.str), &char(repo.str), id, opts)
+pub fn (c &Client) repo_pull_request_files_list(owner string, repo string, id u32, opts &ReqListOpts) &Response {
+    return C.gh_client_repo_pull_request_files_list(c.ptr, &char(owner.str), &char(repo.str), id, opts)
 }
 
-pub fn repo_pull_request_merged_get(owner string, repo string, id u32) &Response {
-    return C.gh_client_repo_pull_request_merged_get(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) repo_pull_request_merged_get(owner string, repo string, id u32) &Response {
+    return C.gh_client_repo_pull_request_merged_get(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn repo_pull_request_merge(owner string, repo string, id u32, data string) &Response {
-    return C.gh_client_repo_pull_request_merge(&char(owner.str), &char(repo.str), id, &char(data.str))
+pub fn (c &Client) repo_pull_request_merge(owner string, repo string, id u32, data string) &Response {
+    return C.gh_client_repo_pull_request_merge(c.ptr, &char(owner.str), &char(repo.str), id, &char(data.str))
 }
 
-pub fn user_logged_in_get() &Response {
-    return C.gh_client_user_logged_in_get()
+pub fn (c &Client) user_logged_in_get() &Response {
+    return C.gh_client_user_logged_in_get(c.ptr)
 }
 
-pub fn user_by_id_get(username string) &Response {
-    return C.gh_client_user_by_id_get(&char(username.str))
+pub fn (c &Client) user_by_id_get(username string) &Response {
+    return C.gh_client_user_by_id_get(c.ptr, &char(username.str))
 }
 
-pub fn user_by_id_hovercard_get(username string) &Response {
-    return C.gh_client_user_by_id_hovercard_get(&char(username.str))
+pub fn (c &Client) user_by_id_hovercard_get(username string) &Response {
+    return C.gh_client_user_by_id_hovercard_get(c.ptr, &char(username.str))
 }
 
-pub fn user_blocked_list(opts &ReqListOpts) &Response {
-    return C.gh_client_user_blocked_list(opts)
+pub fn (c &Client) user_blocked_list(opts &ReqListOpts) &Response {
+    return C.gh_client_user_blocked_list(c.ptr, opts)
 }
 
-pub fn user_blocked_by_id(username string) &Response {
-    return C.gh_client_user_blocked_by_id(&char(username.str))
+pub fn (c &Client) user_blocked_by_id(username string) &Response {
+    return C.gh_client_user_blocked_by_id(c.ptr, &char(username.str))
 }
 
-pub fn user_block_by_id(username string) &Response {
-    return C.gh_client_user_block_by_id(&char(username.str))
+pub fn (c &Client) user_block_by_id(username string) &Response {
+    return C.gh_client_user_block_by_id(c.ptr, &char(username.str))
 }
 
-pub fn user_unblock_by_id(username string) &Response {
-    return C.gh_client_user_unblock_by_id(&char(username.str))
+pub fn (c &Client) user_unblock_by_id(username string) &Response {
+    return C.gh_client_user_unblock_by_id(c.ptr, &char(username.str))
 }
 
-pub fn user_followers_list(opts &ReqListOpts) &Response {
-    return C.gh_client_user_followers_list(opts)
+pub fn (c &Client) user_followers_list(opts &ReqListOpts) &Response {
+    return C.gh_client_user_followers_list(c.ptr, opts)
 }
 
-pub fn user_rate_limit_info() &Response {
-    return C.gh_client_user_rate_limit_info()
+pub fn (c &Client) user_rate_limit_info() &Response {
+    return C.gh_client_user_rate_limit_info(c.ptr)
 }
 
-pub fn user_stars_list(user string, opts &ReqListOpts) &Response {
-    return C.gh_client_user_stars_list(&char(user.str), opts)
+pub fn (c &Client) user_stars_list(user string, opts &ReqListOpts) &Response {
+    return C.gh_client_user_stars_list(c.ptr, &char(user.str), opts)
 }
 
-pub fn user_repositories_list(user string, opts &ReqListOpts) &Response {
-    return C.gh_client_user_repositories_list(&char(user.str), opts)
+pub fn (c &Client) user_repositories_list(user string, opts &ReqListOpts) &Response {
+    return C.gh_client_user_repositories_list(c.ptr, &char(user.str), opts)
 }
 
-pub fn issues_for_user_list(opts &IssuesReqOpts) &Response {
-    return C.gh_client_issues_for_user_list(opts)
+pub fn (c &Client) issues_for_user_list(opts &IssuesReqOpts) &Response {
+    return C.gh_client_issues_for_user_list(c.ptr, opts)
 }
 
-pub fn issues_by_repo_list(owner string, repo string, opts &IssuesReqOpts) &Response {
-    return C.gh_client_issues_by_repo_list(&char(owner.str), &char(repo.str), opts)
+pub fn (c &Client) issues_by_repo_list(owner string, repo string, opts &IssuesReqOpts) &Response {
+    return C.gh_client_issues_by_repo_list(c.ptr, &char(owner.str), &char(repo.str), opts)
 }
 
-pub fn issue_create(owner string, repo string, data string) &Response {
-    return C.gh_client_issue_create(&char(owner.str), &char(repo.str), &char(data.str))
+pub fn (c &Client) issue_create(owner string, repo string, data string) &Response {
+    return C.gh_client_issue_create(c.ptr, &char(owner.str), &char(repo.str), &char(data.str))
 }
 
-pub fn issue_get(owner string, repo string, id u32) &Response {
-    return C.gh_client_issue_get(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) issue_get(owner string, repo string, id u32) &Response {
+    return C.gh_client_issue_get(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn issue_update(owner string, repo string, id u32, data string) &Response {
-    return C.gh_client_issue_update(&char(owner.str), &char(repo.str), id, &char(data.str))
+pub fn (c &Client) issue_update(owner string, repo string, id u32, data string) &Response {
+    return C.gh_client_issue_update(c.ptr, &char(owner.str), &char(repo.str), id, &char(data.str))
 }
 
-pub fn issue_lock(owner string, repo string, id u32, data string) &Response {
-    return C.gh_client_issue_lock(&char(owner.str), &char(repo.str), id, &char(data.str))
+pub fn (c &Client) issue_lock(owner string, repo string, id u32, data string) &Response {
+    return C.gh_client_issue_lock(c.ptr, &char(owner.str), &char(repo.str), id, &char(data.str))
 }
 
-pub fn issue_unlock(owner string, repo string, id u32) &Response {
-    return C.gh_client_issue_unlock(&char(owner.str), &char(repo.str), id)
+pub fn (c &Client) issue_unlock(owner string, repo string, id u32) &Response {
+    return C.gh_client_issue_unlock(c.ptr, &char(owner.str), &char(repo.str), id)
 }
 
-pub fn events_by_org_list(owner string, opts &IssuesReqOpts) &Response {
-    return C.gh_client_events_by_org_list(&char(owner.str), opts)
+pub fn (c &Client) events_by_org_list(owner string, opts &IssuesReqOpts) &Response {
+    return C.gh_client_events_by_org_list(c.ptr, &char(owner.str), opts)
 }
 
-pub fn events_by_user_list(user string, opts &IssuesReqOpts) &Response {
-    return C.gh_client_events_by_user_list(&char(user.str), opts)
+pub fn (c &Client) events_by_user_list(user string, opts &IssuesReqOpts) &Response {
+    return C.gh_client_events_by_user_list(c.ptr, &char(user.str), opts)
 }
 
-pub fn actions_billing_by_org(org string) &Response {
-    return C.gh_client_actions_billing_by_org(&char(org.str))
+pub fn (c &Client) actions_billing_by_org(org string) &Response {
+    return C.gh_client_actions_billing_by_org(c.ptr, &char(org.str))
 }
 
-pub fn metrics_community_profile(owner string, repo string) &Response {
-    return C.gh_client_metrics_community_profile(&char(owner.str), &char(repo.str))
+pub fn (c &Client) metrics_community_profile(owner string, repo string) &Response {
+    return C.gh_client_metrics_community_profile(c.ptr, &char(owner.str), &char(repo.str))
 }
 
-pub fn metrics_repository_clones(owner string, repo string, interval string) &Response {
-    return C.gh_client_metrics_repository_clones(&char(owner.str), &char(repo.str), &char(interval.str))
+pub fn (c &Client) metrics_repository_clones(owner string, repo string, interval string) &Response {
+    return C.gh_client_metrics_repository_clones(c.ptr, &char(owner.str), &char(repo.str), &char(interval.str))
 }
 
-pub fn metrics_top_referral_paths(owner string, repo string) &Response {
-    return C.gh_client_metrics_top_referral_paths(&char(owner.str), &char(repo.str))
+pub fn (c &Client) metrics_top_referral_paths(owner string, repo string) &Response {
+    return C.gh_client_metrics_top_referral_paths(c.ptr, &char(owner.str), &char(repo.str))
 }
 
-pub fn metrics_top_referral_sources(owner string, repo string) &Response {
-    return C.gh_client_metrics_top_referral_sources(&char(owner.str), &char(repo.str))
+pub fn (c &Client) metrics_top_referral_sources(owner string, repo string) &Response {
+    return C.gh_client_metrics_top_referral_sources(c.ptr, &char(owner.str), &char(repo.str))
 }
 
-pub fn metrics_page_views(owner string, repo string, interval string) &Response {
-    return C.gh_client_metrics_page_views(&char(owner.str), &char(repo.str), &char(interval.str))
+pub fn (c &Client) metrics_page_views(owner string, repo string, interval string) &Response {
+    return C.gh_client_metrics_page_views(c.ptr, &char(owner.str), &char(repo.str), &char(interval.str))
 }
 
-pub fn codes_of_conduct_list() &Response {
-    return C.gh_client_codes_of_conduct_list()
+pub fn (c &Client) codes_of_conduct_list() &Response {
+    return C.gh_client_codes_of_conduct_list(c.ptr)
 }
 
-pub fn code_of_conduct_get_by_key(key string) &Response {
-    return C.gh_client_code_of_conduct_get_by_key(&char(key.str))
+pub fn (c &Client) code_of_conduct_get_by_key(key string) &Response {
+    return C.gh_client_code_of_conduct_get_by_key(c.ptr, &char(key.str))
 }

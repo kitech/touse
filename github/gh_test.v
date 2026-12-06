@@ -13,14 +13,14 @@ fn test_list_releases() {
         return
     }
     
-    C.gh_client_init(&char(token.str))
+    client := github.new_client(token, '')
     
     // 只列出最新的release
     opts := unsafe { nil }
-    res := C.gh_client_repo_releases_list(&char('kitech'.str), &char('aonix'.str), opts)
+    res := client.repo_releases_list('kitech', 'aonix', opts)
     if isnil(res) {
         println('res is nil')
-        C.gh_client_free()
+        client.free()
         return
     }
     
@@ -37,8 +37,8 @@ fn test_list_releases() {
         }
     }
     
-    C.gh_client_response_free(res)
-    C.gh_client_free()
+    res.freeit()
+    client.free()
 }
 
 fn test_2() {
@@ -49,7 +49,7 @@ fn test_2() {
         return
     }
     
-    C.gh_client_init(&char(token.str))
+    client := github.new_client(token, '')
     
     // v99 release id = 308035376 (不带模板参数)
     upload_url := 'https://uploads.github.com/repos/kitech/aonix/releases/308035376/assets'
@@ -57,23 +57,24 @@ fn test_2() {
     label := 'Test-file'
     file_path := './README.md'
     
-    res := C.gh_client_repo_release_asset_upload(&char(upload_url.str), &char(name.str), &char(label.str), &char(file_path.str))
+    res := client.repo_release_asset_upload(upload_url, name, label, file_path)
     if isnil(res) {
         println('upload res is nil')
-        C.gh_client_free()
+        client.free()
         return
     }
     
-    println('Upload resp_code: ${res.resp_code}')
-    if !isnil(res.err_msg) {
-        println('err_msg: ${unsafe { tos_clone(&u8(res.err_msg)) }}')
+    println('Upload resp_code: ${res.code()}')
+    err := res.err()
+    if err != '' {
+        println('err_msg: ${err}')
     }
-    if res.resp_code == 201 {
+    if res.code() == 201 {
         println('upload success!')
     } else {
         println('upload failed')
     }
     
-    C.gh_client_response_free(res)
-    C.gh_client_free()
+    res.freeit()
+    client.free()
 }
