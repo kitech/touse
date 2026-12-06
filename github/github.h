@@ -245,6 +245,24 @@ gh_client_response_t*
 gh_client_repo_create(const char *owner, const char *data);
 
 /**
+ * Create a repository for the authenticated user.
+ *
+ * data argument must be JSON and include the "name" field.
+ */
+gh_client_response_t*
+gh_client_repo_create_personal(const char *data);
+
+/**
+ * Create a repository from a template repository.
+ *
+ * data argument must be JSON and include the "name" field.
+ */
+gh_client_response_t*
+gh_client_repo_create_from_template(const char *template_owner,
+                                    const char *template_repo,
+                                    const char *data);
+
+/**
  * Update a repository with the given data. The response memory needs to be
  * freed by the caller.
  * 
@@ -478,6 +496,24 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
                             const char *data);
 
 /**
+ * Create a branch at the given commit sha. This uses the Git Data API to
+ * create the underlying "refs/heads/<branch>" reference. The response memory
+ * needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_branch_create(const char *owner, const char *repo,
+                             const char *branch, const char *sha);
+
+/**
+ * Delete the given branch. This uses the Git Data API to delete the
+ * underlying "refs/heads/<branch>" reference. The response memory needs to be
+ * freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_branch_delete(const char *owner, const char *repo,
+                             const char *branch);
+
+/**
  * Create a blob. The response memory needs to be freed by the caller.
  *
  * data argument must be JSON in the following format:
@@ -486,6 +522,13 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
 gh_client_response_t*
 gh_client_repo_git_blob_create(const char *owner, const char *repo,
                                const char *data);
+
+/**
+ * Retrieve a blob by sha. The response memory needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_blob_get(const char *owner, const char *repo,
+                            const char *sha);
 
 /**
  * Create a tree. The response memory needs to be freed by the caller.
@@ -499,6 +542,14 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
                                const char *data);
 
 /**
+ * Retrieve a tree by sha. Set recursive to true to retrieve the tree
+ * recursively. The response memory needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_tree_get(const char *owner, const char *repo,
+                            const char *sha, bool recursive);
+
+/**
  * Create a commit. An orphan commit is created when data contains
  * '"parents":[]'. The response memory needs to be freed by the caller.
  *
@@ -508,6 +559,14 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
 gh_client_response_t*
 gh_client_repo_git_commit_create(const char *owner, const char *repo,
                                  const char *data);
+
+/**
+ * Retrieve a commit by sha. The response memory needs to be freed by the
+ * caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_commit_get(const char *owner, const char *repo,
+                              const char *sha);
 
 /**
  * Create a git reference. The response memory needs to be freed by the
@@ -528,6 +587,54 @@ gh_client_repo_git_ref_create(const char *owner, const char *repo,
 gh_client_response_t*
 gh_client_repo_git_ref_delete(const char *owner, const char *repo,
                               const char *ref);
+
+/**
+ * Retrieve a single git reference. ref must be given without the "refs/"
+ * prefix, for example "heads/my_branch" or "tags/my_tag". The response memory
+ * needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_ref_get(const char *owner, const char *repo,
+                           const char *ref);
+
+/**
+ * Retrieve all git references matching ref. ref may be a partial ref such as
+ * "heads/feature" and must not include the "refs/" prefix. The response memory
+ * needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
+                                     const char *ref);
+
+/**
+ * Update a git reference. ref must be given without the "refs/" prefix, for
+ * example "heads/my_branch". The response memory needs to be freed by the
+ * caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"sha":"<commit-sha>","force":false}'
+ */
+gh_client_response_t*
+gh_client_repo_git_ref_update(const char *owner, const char *repo,
+                              const char *ref, const char *data);
+
+/**
+ * Create a tag. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"tag":"v1.0.0","message":"<message>","object":"<object-sha>",
+ *   "type":"commit"}'
+ */
+gh_client_response_t*
+gh_client_repo_git_tag_create(const char *owner, const char *repo,
+                              const char *data);
+
+/**
+ * Retrieve a tag by sha. The response memory needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_tag_get(const char *owner, const char *repo,
+                           const char *sha);
 
 /**
  * Create an orphan branch, i.e. a branch that has no parent commits. This
@@ -561,6 +668,56 @@ gh_client_response_t*
 gh_client_repo_pull_request_get(const char *owner, const char *repo,
                                 const unsigned int id,
                                 const gh_client_pull_req_opts_t *opts);
+
+/**
+ * Create a pull request. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"title":"<title>","head":"<branch>","base":"<branch>","body":"<body>"}'
+ */
+gh_client_response_t*
+gh_client_repo_pull_request_create(const char *owner, const char *repo,
+                                   const char *data);
+
+/**
+ * Update a pull request. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"title":"<title>","body":"<body>","state":"open","base":"<branch>"}'
+ */
+gh_client_response_t*
+gh_client_repo_pull_request_update(const char *owner, const char *repo,
+                                   const unsigned int id, const char *data);
+
+/**
+ * List the files changed in a pull request. The response memory needs to be
+ * freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
+                                       const unsigned int id,
+                                       const gh_client_req_list_opts_t *opts);
+
+/**
+ * Check if a pull request has been merged. The response code is 204 when the
+ * pull request has been merged and 404 when it has not. The response memory
+ * needs to be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
+                                       const unsigned int id);
+
+/**
+ * Merge a pull request. data may be NULL to use the API defaults. The response
+ * memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"commit_title":"<title>","commit_message":"<message>",
+ *   "sha":"<sha>","merge_method":"merge"}'
+ */
+gh_client_response_t*
+gh_client_repo_pull_request_merge(const char *owner, const char *repo,
+                                  const unsigned int id, const char *data);
 
 /**
  * Retrieve account information for the user currently logged in. The response

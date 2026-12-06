@@ -672,6 +672,88 @@ gh_client_repo_create(const char *owner, const char *data)
 }
 
 gh_client_response_t*
+gh_client_repo_create_personal(const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/repos";
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+
+    CURL_CALL_ERROR_CHECK;
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_create_from_template(const char *template_owner,
+                                    const char *template_repo,
+                                    const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (template_owner == NULL) {
+        response->err_msg = calloc(34, sizeof(char));
+        strcpy(response->err_msg, "error: template_owner arg is NULL");
+        return response;
+    }
+
+    if (template_repo == NULL) {
+        response->err_msg = calloc(33, sizeof(char));
+        strcpy(response->err_msg, "error: template_repo arg is NULL");
+        return response;
+    }
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, template_owner);
+    strcat(url, "/");
+    strcat(url, template_repo);
+    strcat(url, "/generate");
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+
+    CURL_CALL_ERROR_CHECK;
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
 gh_client_repo_update(const char *owner, const char *repo, const char *data)
 {
     gh_client_response_t *response = gh_client_response_new();
@@ -1910,6 +1992,41 @@ gh_client_json_escape(const char *input)
     return escaped;
 }
 
+static char*
+gh_client_url_encode_path(const char *input)
+{
+    if (input == NULL) {
+        return NULL;
+    }
+
+    size_t len = strlen(input);
+    char *encoded = calloc((len * 3) + 1, sizeof(char));
+    if (encoded == NULL) {
+        return NULL;
+    }
+
+    static const char hex[] = "0123456789ABCDEF";
+    size_t j = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)input[i];
+
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+            (c >= '0' && c <= '9') || c == '-' || c == '.' ||
+            c == '_' || c == '~' || c == '/') {
+            encoded[j++] = (char)c;
+        } else {
+            encoded[j++] = '%';
+            encoded[j++] = hex[c >> 4];
+            encoded[j++] = hex[c & 0x0F];
+        }
+    }
+
+    encoded[j] = '\0';
+
+    return encoded;
+}
+
 static int
 gh_client_extract_sha(const char *json, char *out, size_t out_size)
 {
@@ -2005,6 +2122,54 @@ gh_client_repo_git_blob_create(const char *owner, const char *repo,
 }
 
 gh_client_response_t*
+gh_client_repo_git_blob_get(const char *owner, const char *repo,
+                            const char *sha)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (sha == NULL) {
+        response->err_msg = calloc(23, sizeof(char));
+        strcpy(response->err_msg, "error: sha arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/blobs/");
+    strcat(url, sha);
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
 gh_client_repo_git_tree_create(const char *owner, const char *repo,
                                const char *data)
 {
@@ -2054,6 +2219,58 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
 }
 
 gh_client_response_t*
+gh_client_repo_git_tree_get(const char *owner, const char *repo,
+                            const char *sha, bool recursive)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (sha == NULL) {
+        response->err_msg = calloc(23, sizeof(char));
+        strcpy(response->err_msg, "error: sha arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/trees/");
+    strcat(url, sha);
+
+    if (recursive) {
+        strcat(url, "?recursive=1");
+    }
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
 gh_client_repo_git_commit_create(const char *owner, const char *repo,
                                  const char *data)
 {
@@ -2092,6 +2309,54 @@ gh_client_repo_git_commit_create(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
     curl_easy_setopt(curl, CURLOPT_POST, 1L);
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_commit_get(const char *owner, const char *repo,
+                              const char *sha)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (sha == NULL) {
+        response->err_msg = calloc(23, sizeof(char));
+        strcpy(response->err_msg, "error: sha arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/commits/");
+    strcat(url, sha);
+
+    SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
@@ -2181,15 +2446,293 @@ gh_client_repo_git_ref_delete(const char *owner, const char *repo,
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
     chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
 
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_ref == NULL) {
+        gh_client_set_error(response, "error: unable to encode ref");
+        curl_slist_free_all(chunk);
+        return response;
+    }
+
     char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
     strcat(url, owner);
     strcat(url, "/");
     strcat(url, repo);
     strcat(url, "/git/refs/");
-    strcat(url, ref);
+    strcat(url, encoded_ref);
+    free(encoded_ref);
 
     SET_BASIC_CURL_CONFIG;
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_ref_get(const char *owner, const char *repo,
+                           const char *ref)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (ref == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: ref arg is NULL");
+        return response;
+    }
+
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_ref == NULL) {
+        gh_client_set_error(response, "error: unable to encode ref");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/ref/");
+    strcat(url, encoded_ref);
+    free(encoded_ref);
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
+                                     const char *ref)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (ref == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: ref arg is NULL");
+        return response;
+    }
+
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_ref == NULL) {
+        gh_client_set_error(response, "error: unable to encode ref");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/matching-refs/");
+    strcat(url, encoded_ref);
+    free(encoded_ref);
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_ref_update(const char *owner, const char *repo,
+                              const char *ref, const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (ref == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: ref arg is NULL");
+        return response;
+    }
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_ref == NULL) {
+        gh_client_set_error(response, "error: unable to encode ref");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/refs/");
+    strcat(url, encoded_ref);
+    free(encoded_ref);
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_tag_create(const char *owner, const char *repo,
+                              const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/tags");
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_git_tag_get(const char *owner, const char *repo,
+                           const char *sha)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (sha == NULL) {
+        response->err_msg = calloc(23, sizeof(char));
+        strcpy(response->err_msg, "error: sha arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/git/tags/");
+    strcat(url, sha);
+
+    SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
@@ -2271,6 +2814,55 @@ gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
     gh_client_response_free(response);
     response = gh_client_repo_git_ref_create(owner, repo, ref_data);
     free(ref_data);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_branch_create(const char *owner, const char *repo,
+                             const char *branch, const char *sha)
+{
+    gh_client_response_t *response = NULL;
+    char *escaped_branch = NULL;
+    char *ref_data = NULL;
+
+    if (owner == NULL || repo == NULL || branch == NULL || sha == NULL) {
+        response = gh_client_response_new();
+        gh_client_set_error(response, "error: owner, repo, branch or sha arg is NULL");
+        return response;
+    }
+
+    escaped_branch = gh_client_json_escape(branch);
+    ref_data = calloc(strlen(escaped_branch)+strlen(sha)+64, sizeof(char));
+    sprintf(ref_data, "{\"ref\":\"refs/heads/%s\",\"sha\":\"%s\"}",
+            escaped_branch, sha);
+    free(escaped_branch);
+
+    response = gh_client_repo_git_ref_create(owner, repo, ref_data);
+    free(ref_data);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_branch_delete(const char *owner, const char *repo,
+                             const char *branch)
+{
+    gh_client_response_t *response = NULL;
+    char *ref = NULL;
+
+    if (owner == NULL || repo == NULL || branch == NULL) {
+        response = gh_client_response_new();
+        gh_client_set_error(response, "error: owner, repo or branch arg is NULL");
+        return response;
+    }
+
+    ref = calloc(strlen(branch)+7, sizeof(char));
+    strcpy(ref, "heads/");
+    strcat(ref, branch);
+
+    response = gh_client_repo_git_ref_delete(owner, repo, ref);
+    free(ref);
 
     return response;
 }
@@ -2394,6 +2986,265 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
     strcat(url, id_val);
 
     SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_create(const char *owner, const char *repo,
+                                   const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/pulls");
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_update(const char *owner, const char *repo,
+                                   const unsigned int id, const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (data == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: data arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/pulls/");
+
+    char id_val[11] = {0};
+    sprintf(id_val, "%d", id);
+    strcat(url, id_val);
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PATCH");
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
+                                       const unsigned int id,
+                                       const gh_client_req_list_opts_t *opts)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = {0};
+
+    if (opts != NULL && opts->page_url != NULL) {
+        strcpy(url, opts->page_url);
+    } else {
+        strcpy(url, GH_API_REPO_URL);
+        strcat(url, owner);
+        strcat(url, "/");
+        strcat(url, repo);
+        strcat(url, "/pulls/");
+
+        char id_val[11] = {0};
+        sprintf(id_val, "%d", id);
+        strcat(url, id_val);
+        strcat(url, "/files");
+    }
+
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
+        strcat(url, "?per_page=");
+
+        char pp_val[11] = {0};
+        sprintf(pp_val, "%d", opts->per_page);
+        strcat(url, pp_val);
+    }
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
+                                       const unsigned int id)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/pulls/");
+
+    char id_val[11] = {0};
+    sprintf(id_val, "%d", id);
+    strcat(url, id_val);
+    strcat(url, "/merge");
+
+    SET_BASIC_CURL_CONFIG;
+
+    CURLcode res = curl_easy_perform(curl);
+    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
+    CURL_CALL_ERROR_CHECK;
+
+    curl_slist_free_all(chunk);
+
+    return response;
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_merge(const char *owner, const char *repo,
+                                  const unsigned int id, const char *data)
+{
+    gh_client_response_t *response = gh_client_response_new();
+
+    if (owner == NULL) {
+        response->err_msg = calloc(25, sizeof(char));
+        strcpy(response->err_msg, "error: owner arg is NULL");
+        return response;
+    }
+
+    if (repo == NULL) {
+        response->err_msg = calloc(24, sizeof(char));
+        strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, token_header);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
+
+    char url[DEFAULT_URL_SIZE] = GH_API_REPO_URL;
+    strcat(url, owner);
+    strcat(url, "/");
+    strcat(url, repo);
+    strcat(url, "/pulls/");
+
+    char id_val[11] = {0};
+    sprintf(id_val, "%d", id);
+    strcat(url, id_val);
+    strcat(url, "/merge");
+
+    SET_BASIC_CURL_CONFIG;
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT");
+    if (data != NULL) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
+    }
 
     CURLcode res = curl_easy_perform(curl);
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
