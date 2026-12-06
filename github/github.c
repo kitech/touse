@@ -42,7 +42,7 @@
 
 // the GitHub API requires a user agent to be set so we 
 // check if one is set and set one if not.
-#define GH_REQ_DEF_UA_HEADER "User-Agent: bd-gh-c-lib"
+#define GH_REQ_DEF_UA_HEADER user_agent
 
 #define TOKEN_HEADER_SIZE       256
 #define DEFAULT_URL_SIZE        2048
@@ -68,11 +68,16 @@
 
 static CURL *curl = NULL;
 static char token_header[TOKEN_HEADER_SIZE];
-static char user_agent[DEFAULT_USER_AGENT_SIZE];
+static char user_agent[DEFAULT_USER_AGENT_SIZE] = "User-Agent: bd-gh-c-lib";
 
 int
 gh_client_init(const char *token)
 {
+    if (token == NULL ||
+        strlen(token) >= TOKEN_HEADER_SIZE - strlen("Authorization: Bearer ")) {
+        return 1;
+    }
+
     curl_global_init(CURL_GLOBAL_DEFAULT);
     curl = curl_easy_init();
     if (!curl) {
@@ -82,16 +87,19 @@ gh_client_init(const char *token)
     strcpy(token_header, "Authorization: Bearer ");
     strcat(token_header, token);
 
-    strcpy(user_agent, GH_REQ_DEF_UA_HEADER);
-
     return 0;
 }
 
 void
 gh_client_set_user_agent(const char *ua)
 {
+    if (ua == NULL) {
+        return;
+    }
+
     memset(user_agent, 0, DEFAULT_USER_AGENT_SIZE);
-    strcpy(user_agent, ua);
+    strcpy(user_agent, "User-Agent: ");
+    strncat(user_agent, ua, DEFAULT_USER_AGENT_SIZE - strlen(user_agent) - 1);
 }
 
 void
@@ -225,19 +233,30 @@ header_cb(char *buffer, size_t size, size_t nmemb, void *userdata)
             response->rate_limit_data->used = str_to_uint64(value);
         }
         if (strcmp(key, "x-ratelimit-resource") == 0) {
-            response->rate_limit_data->resource = calloc(strlen(value)+1, sizeof(char));
-            strcpy(response->rate_limit_data->resource, value);
+            char *resource = value;
+            while (*resource == ' ') {
+                resource++;
+            }
+
+            char *end = resource + strlen(resource);
+            while (end > resource && end[-1] == ' ') {
+                end--;
+            }
+            *end = '\0';
+
+            if (response->rate_limit_data->resource != NULL) {
+                free(response->rate_limit_data->resource);
+            }
+            response->rate_limit_data->resource = calloc(strlen(resource)+1, sizeof(char));
+            strcpy(response->rate_limit_data->resource, resource);
         }
 
         if (strcmp(key, "link") == 0) {
-            int link_count = 0;
+            int link_count = 1;
             for (int i = 0; value[i]; i++) {
                 if (value[i] == ',') {
                     link_count++;
                 }
-            }
-            if (link_count > 0) {
-                link_count++;
             }
 
             link_t links[link_count];
@@ -1221,7 +1240,7 @@ gh_client_repo_release_assets_list(const char *owner, const char *repo,
         strcat(url, "/assets");
     }
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -1322,7 +1341,7 @@ gh_client_repo_stargasers_list(const char *owner, const char *repo,
         strcat(url, "/stargazers");
     }
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -1469,7 +1488,7 @@ gh_client_repo_pr_commits_list(const char *owner, const char *repo,
         strcat(url, "/pulls");
     }
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -1612,7 +1631,7 @@ gh_client_repo_branches_list(const char *owner, const char *repo,
         strcat(url, "/branches");
     }
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -2300,6 +2319,9 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
                 opts->state == GH_ITEM_STATE_MERGED) {
                 strcat(url, "?state=closed");
                 first_param_set = 1;
+            } else if (opts->state == GH_ITEM_STATE_ALL) {
+                strcat(url, "?state=all");
+                first_param_set = 1;
             }
 
             // set the list order. api def is desc
@@ -2489,7 +2511,7 @@ gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts)
         strcpy(url, GH_API_USER_URL "/blocks");
     }
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -2614,9 +2636,15 @@ gh_client_user_followers_list(const gh_client_req_list_opts_t *opts)
     chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
     chunk = curl_slist_append(chunk, GH_REQ_DEF_UA_HEADER);
 
-    char url[DEFAULT_URL_SIZE] = GH_API_USER_URL "/followers";
+    char url[DEFAULT_URL_SIZE] = {0};
 
-    if (opts != NULL && opts->per_page > 30) {
+    if (opts != NULL && opts->page_url != NULL) {
+        strcpy(url, opts->page_url);
+    } else {
+        strcpy(url, GH_API_USER_URL "/followers");
+    }
+
+    if (opts != NULL && opts->page_url == NULL && opts->per_page > 30) {
         strcat(url, "?per_page=");
 
         char pp_val[11] = {0};
@@ -2818,6 +2846,14 @@ gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts)
             first_param_set = 1;
         }
 
+        if (opts->sort == GH_ISSUE_SORT_UPDATED) {
+            strcat(url, first_param_set ? "&sort=updated" : "?sort=updated");
+            first_param_set = 1;
+        } else if (opts->sort == GH_ISSUE_SORT_COMMENTS) {
+            strcat(url, first_param_set ? "&sort=comments" : "?sort=comments");
+            first_param_set = 1;
+        }
+
         if (opts->order == GH_ORDER_ASC) {
             strcat(url, first_param_set ? "&direction=asc" : "?direction=asc");
             first_param_set = 1;
@@ -2884,7 +2920,7 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
             first_param_set = 1;
         }
         if (opts->mention != NULL) {
-            strcat(url, first_param_set ? "&mention=" : "?mention=");
+            strcat(url, first_param_set ? "&mentioned=" : "?mentioned=");
             strcat(url, opts->mention);
             first_param_set = 1;
         }
@@ -2913,20 +2949,11 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
             first_param_set = 1;
         }
 
-        if (opts->filter == GH_ISSUE_FILTER_ALL) {
-            strcat(url, first_param_set ? "&filter=all" : "?filter=all");
+        if (opts->sort == GH_ISSUE_SORT_UPDATED) {
+            strcat(url, first_param_set ? "&sort=updated" : "?sort=updated");
             first_param_set = 1;
-        } else if (opts->filter == GH_ISSUE_FILTER_CREATED) {
-            strcat(url, first_param_set ? "&filter=created" : "?filter=created");
-            first_param_set = 1;
-        } else if (opts->filter == GH_ISSUE_FILTER_MENTIONED) {
-            strcat(url, first_param_set ? "&filter=mentioned" : "?filter=mentioned");
-            first_param_set = 1;
-        } else if (opts->filter == GH_ISSUE_FILTER_SUBSCRIBED) {
-            strcat(url, first_param_set ? "&filter=subscribed" : "?filter=subscribed");
-            first_param_set = 1;
-        } else if (opts->filter == GH_ISSUE_FILTER_REPOS) {
-            strcat(url, first_param_set ? "&filter=repos" : "?filter=repos");
+        } else if (opts->sort == GH_ISSUE_SORT_COMMENTS) {
+            strcat(url, first_param_set ? "&sort=comments" : "?sort=comments");
             first_param_set = 1;
         }
 
@@ -3382,6 +3409,12 @@ gh_client_metrics_repository_clones(const char *owner, const char *repo,
         return response;
     }
 
+    if (interval == NULL) {
+        response->err_msg = calloc(28, sizeof(char));
+        strcpy(response->err_msg, "error: interval arg is NULL");
+        return response;
+    }
+
     struct curl_slist *chunk = NULL;
     chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
     chunk = curl_slist_append(chunk, token_header);
@@ -3512,6 +3545,12 @@ gh_client_metrics_page_views(const char *owner, const char *repo,
     if (repo == NULL) {
         response->err_msg = calloc(24, sizeof(char));
         strcpy(response->err_msg, "error: repo arg is NULL");
+        return response;
+    }
+
+    if (interval == NULL) {
+        response->err_msg = calloc(28, sizeof(char));
+        strcpy(response->err_msg, "error: interval arg is NULL");
         return response;
     }
 
