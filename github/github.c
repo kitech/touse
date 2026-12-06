@@ -807,10 +807,20 @@ gh_seek_file_cb(void *userdata, curl_off_t offset, int origin)
     return CURL_SEEKFUNC_OK;
 }
 
+static int
+gh_file_write(void *userdata, const char *data, size_t len)
+{
+    FILE *fp = (FILE *)userdata;
+    return fwrite(data, 1, len, fp) == len ? 0 : -1;
+}
+
 typedef struct {
     gh_client_t *client;
     gh_client_response_t *response;
     FILE *fp;
+    gh_client_write_cb_t write;
+    void *write_userdata;
+    int allow_resume;
     int64_t resume_from;
     int64_t total_base;
     int64_t written;
@@ -901,7 +911,7 @@ gh_download_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
     gh_download_state_t *state = (gh_download_state_t*)userdata;
     size_t n = size * nmemb;
 
-    if (state == NULL || state->fp == NULL) {
+    if (state == NULL || state->write == NULL) {
         return 0;
     }
 
@@ -912,7 +922,8 @@ gh_download_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
 
     /* A server that ignores Range answers with 200. Truncate the partial
      * file before writing the full body so the result is not corrupted. */
-    if (state->resume_from > 0 && state->last_status == 200 &&
+    if (state->allow_resume && state->fp != NULL &&
+        state->resume_from > 0 && state->last_status == 200 &&
         !state->truncated) {
         if (fflush(state->fp) != 0 ||
             ftruncate(fileno(state->fp), 0) != 0 ||
@@ -929,7 +940,7 @@ gh_download_write_cb(char *ptr, size_t size, size_t nmemb, void *userdata)
         }
     }
 
-    if (fwrite(ptr, 1, n, state->fp) != n) {
+    if (state->write(state->write_userdata, ptr, n) != 0) {
         state->err = 1;
         return 0;
     }
@@ -950,9 +961,11 @@ gh_url_is_api(const char *url)
            (url[base_len] == '/' || url[base_len] == '\0');
 }
 
-gh_client_response_t*
-gh_client_download_to_file(gh_client_t *client, const char *url,
-                           const gh_client_download_opts_t *opts)
+static gh_client_response_t*
+gh_client_download_stream(gh_client_t *client, const char *url,
+                          const gh_client_download_opts_t *opts,
+                          gh_client_write_cb_t write, void *write_userdata,
+                          FILE *fp, int64_t start, int allow_resume)
 {
     gh_client_response_t *response = gh_client_response_new();
     if (response == NULL) {
@@ -970,8 +983,14 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
         return response;
     }
 
-    if (opts == NULL || opts->dest_path == NULL || opts->dest_path[0] == '\0') {
-        gh_client_set_error(response, "error: dest_path arg is NULL");
+    char accept_header[256];
+    const char *accept = (opts != NULL && opts->accept != NULL)
+                             ? opts->accept
+                             : "application/vnd.github+json";
+    int accept_len = snprintf(accept_header, sizeof(accept_header),
+                              "Accept: %s", accept);
+    if (accept_len < 0 || (size_t)accept_len >= sizeof(accept_header)) {
+        gh_client_set_error(response, "error: accept header too long");
         return response;
     }
 
@@ -981,42 +1000,10 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
     gh_retry_defaults(opts != NULL ? &opts->retry : NULL,
                       &max_attempts, &base_ms, &max_ms);
 
-    int resume = opts->resume;
-    int64_t start = 0;
-    FILE *fp = NULL;
-
-    if (resume) {
-        struct stat sb;
-        if (stat(opts->dest_path, &sb) == 0 && sb.st_size > 0) {
-            start = (int64_t)sb.st_size;
-            fp = fopen(opts->dest_path, "r+b");
-            if (fp != NULL && fseeko(fp, 0, SEEK_END) != 0) {
-                fclose(fp);
-                fp = NULL;
-            }
-        }
-    }
-
-    if (fp == NULL) {
+    /* A sink cannot be rewound, so it is always a single attempt. */
+    if (!allow_resume) {
+        max_attempts = 1;
         start = 0;
-        fp = fopen(opts->dest_path, "wb");
-    }
-
-    if (fp == NULL) {
-        gh_client_set_error(response, "error: cannot open destination file");
-        return response;
-    }
-
-    char accept_header[256];
-    const char *accept = opts->accept != NULL
-                             ? opts->accept
-                             : "application/vnd.github+json";
-    int accept_len = snprintf(accept_header, sizeof(accept_header),
-                              "Accept: %s", accept);
-    if (accept_len < 0 || (size_t)accept_len >= sizeof(accept_header)) {
-        fclose(fp);
-        gh_client_set_error(response, "error: accept header too long");
-        return response;
     }
 
     CURLcode res = CURLE_OK;
@@ -1040,6 +1027,9 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
         state.client = client;
         state.response = response;
         state.fp = fp;
+        state.write = write;
+        state.write_userdata = write_userdata;
+        state.allow_resume = allow_resume;
         state.resume_from = start;
         state.total_base = start;
         state.remote_total = -1;
@@ -1075,7 +1065,8 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
             break;
         }
 
-        if (response->resp_code == 416 && state.remote_total >= 0) {
+        if (allow_resume && fp != NULL &&
+            response->resp_code == 416 && state.remote_total >= 0) {
             if (state.total_base == state.remote_total) {
                 state.complete = 1;
             } else if (state.total_base > state.remote_total) {
@@ -1114,7 +1105,7 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
             break;
         }
 
-        if (attempt >= max_attempts ||
+        if (!allow_resume || attempt >= max_attempts ||
             !gh_retryable(res, response->resp_code)) {
             break;
         }
@@ -1134,8 +1125,110 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
         gh_sleep_ms(delay);
     }
 
+    return response;
+}
+
+gh_client_response_t*
+gh_client_download_to_file(gh_client_t *client, const char *url,
+                           const gh_client_download_opts_t *opts)
+{
+    if (opts == NULL || opts->dest_path == NULL || opts->dest_path[0] == '\0') {
+        gh_client_response_t *response = gh_client_response_new();
+        if (response != NULL) {
+            gh_client_set_error(response, "error: dest_path arg is NULL");
+        }
+        return response;
+    }
+
+    if (client == NULL) {
+        gh_client_response_t *response = gh_client_response_new();
+        if (response != NULL) {
+            gh_client_set_error(response, "error: client is NULL");
+        }
+        return response;
+    }
+
+    if (!gh_url_is_api(url)) {
+        gh_client_response_t *response = gh_client_response_new();
+        if (response != NULL) {
+            gh_client_set_error(response,
+                                "error: url must be an api.github.com URL");
+        }
+        return response;
+    }
+
+    int resume = opts->resume;
+    int64_t start = 0;
+    FILE *fp = NULL;
+
+    if (resume) {
+        struct stat sb;
+        if (stat(opts->dest_path, &sb) == 0 && sb.st_size > 0) {
+            start = (int64_t)sb.st_size;
+            fp = fopen(opts->dest_path, "r+b");
+            if (fp != NULL && fseeko(fp, 0, SEEK_END) != 0) {
+                fclose(fp);
+                fp = NULL;
+            }
+        }
+    }
+
+    if (fp == NULL) {
+        start = 0;
+        fp = fopen(opts->dest_path, "wb");
+    }
+
+    if (fp == NULL) {
+        gh_client_response_t *response = gh_client_response_new();
+        if (response != NULL) {
+            gh_client_set_error(response,
+                                "error: cannot open destination file");
+        }
+        return response;
+    }
+
+    gh_client_response_t *response = gh_client_download_stream(
+        client, url, opts, gh_file_write, fp, fp, start, 1);
     fclose(fp);
     return response;
+}
+
+gh_client_response_t*
+gh_client_download_to_sink(gh_client_t *client, const char *url,
+                           const gh_client_sink_t *sink,
+                           const gh_client_download_opts_t *opts)
+{
+    gh_client_response_t *response = gh_client_response_new();
+    if (response == NULL) {
+        return NULL;
+    }
+
+    if (client == NULL) {
+        gh_client_set_error(response, "error: client is NULL");
+        return response;
+    }
+
+    if (!gh_url_is_api(url)) {
+        gh_client_set_error(response,
+                            "error: url must be an api.github.com URL");
+        return response;
+    }
+
+    if (sink == NULL || sink->write == NULL) {
+        gh_client_set_error(response, "error: sink or sink->write is NULL");
+        return response;
+    }
+
+    gh_client_response_free(response);
+
+    gh_client_download_opts_t local = {0};
+    if (opts != NULL) {
+        local = *opts;
+    }
+    local.resume = 0;
+
+    return gh_client_download_stream(client, url, &local, sink->write,
+                                     sink->userdata, NULL, 0, 0);
 }
 
 static int

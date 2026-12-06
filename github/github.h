@@ -172,6 +172,22 @@ typedef struct {
 } gh_client_download_opts_t;
 
 /**
+ * Write callback used by gh_client_download_to_sink. Return 0 on success and
+ * non-zero to abort. The data pointer is only valid for the duration of the
+ * call.
+ */
+typedef int (*gh_client_write_cb_t)(void *userdata, const char *data,
+                                    size_t len);
+
+/**
+ * Caller-provided destination for gh_client_download_to_sink.
+ */
+typedef struct {
+    void *userdata;
+    gh_client_write_cb_t write;
+} gh_client_sink_t;
+
+/**
  * Options for streaming uploads.
  */
 typedef struct {
@@ -359,6 +375,16 @@ gh_client_clear_progress_callback(gh_client_t *client);
  */
 gh_client_response_t*
 gh_client_download_to_file(gh_client_t *client, const char *url,
+                           const gh_client_download_opts_t *opts);
+
+/**
+ * Download an https://api.github.com/... URL into a caller-provided sink.
+ * Resume and retries are disabled because an arbitrary sink cannot be
+ * rewound.
+ */
+gh_client_response_t*
+gh_client_download_to_sink(gh_client_t *client, const char *url,
+                           const gh_client_sink_t *sink,
                            const gh_client_download_opts_t *opts);
 
 /**

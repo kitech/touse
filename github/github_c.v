@@ -23,6 +23,7 @@ fn C.gh_client_clear_progress_callback(client voidptr)
 
 // Streaming download / upload
 fn C.gh_client_download_to_file(client voidptr, url &char, opts voidptr) &Response
+fn C.gh_client_download_to_sink(client voidptr, url &char, sink voidptr, opts voidptr) &Response
 fn C.gh_client_repo_release_asset_download(client voidptr, owner &char, repo &char, id u32, opts voidptr) &Response
 fn C.gh_client_repo_archive_download(client voidptr, owner &char, repo &char, ref &char, format int, opts voidptr) &Response
 fn C.gh_client_repo_git_blob_download(client voidptr, owner &char, repo &char, sha &char, opts voidptr) &Response
@@ -258,6 +259,28 @@ pub:
 
 // 返回 0 继续，非 0 中止
 pub type ProgressFn = fn (p &Progress, userdata voidptr) int
+
+// 返回 0 继续写入，非 0 中止下载
+pub type SinkWriteFn = fn (userdata voidptr, data &char, len usize) int
+
+pub struct Sink {
+pub mut:
+    userdata voidptr
+    write    SinkWriteFn
+}
+
+// 与 C 侧 gh_client_sink_t 布局一致
+struct CSink {
+    userdata voidptr
+    write    SinkWriteFn
+}
+
+pub fn new_sink(write SinkWriteFn, userdata voidptr) Sink {
+    return Sink{
+        write: write
+        userdata: userdata
+    }
+}
 
 pub struct RetryOpts {
 pub mut:
@@ -892,6 +915,16 @@ pub fn (c &Client) code_of_conduct_get_by_key(key string) &Response {
 pub fn (c &Client) download_to_file(url string, opts &DownloadOpts) &Response {
     copts := download_opts_to_c(opts)
     return C.gh_client_download_to_file(c.ptr, &char(url.str), voidptr(&copts))
+}
+
+// 下载到调用方提供的 sink；resume/retry 会被忽略
+pub fn (c &Client) download_to_sink(url string, sink &Sink, opts &DownloadOpts) &Response {
+    csink := CSink{
+        userdata: sink.userdata
+        write: sink.write
+    }
+    copts := download_opts_to_c(opts)
+    return C.gh_client_download_to_sink(c.ptr, &char(url.str), voidptr(&csink), voidptr(&copts))
 }
 
 pub fn (c &Client) repo_release_asset_download(owner string, repo string, id u32, dest_path string, resume bool) &Response {

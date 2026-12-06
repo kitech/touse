@@ -130,6 +130,54 @@ Resume rules:
 `response->bytes_written` and `response->aborted_by_user` describe the
 transfer.
 
+### Download to a sink
+
+When the destination is not a file, use a write callback:
+
+```c
+typedef struct {
+    char  *data;
+    size_t len;
+} buffer_t;
+
+static int
+on_chunk(void *userdata, const char *data, size_t len)
+{
+    buffer_t *buf = userdata;
+    if (buffer_append(buf, data, len) != 0) {
+        return -1; /* non-zero aborts the download */
+    }
+    return 0;
+}
+
+buffer_t buf = {0};
+gh_client_sink_t sink = {
+    .userdata = &buf,
+    .write = on_chunk,
+};
+
+gh_client_download_opts_t dl = {
+    .accept = "application/vnd.github.raw+json",
+};
+gh_client_response_t *res =
+    gh_client_download_to_sink(client, url, &sink, &dl);
+```
+
+The callback receives decoded body bytes. Return `0` on success and non-zero
+to abort. Resume and retries are disabled for sinks because an arbitrary
+destination cannot be rewound.
+
+V:
+
+```v
+fn on_chunk(userdata voidptr, data &char, len usize) int {
+    return 0
+}
+
+sink := github.new_sink(on_chunk, unsafe { nil })
+res := client.download_to_sink(url, &sink, &opts)
+```
+
 ### Streaming uploads
 
 ```c
