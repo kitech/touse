@@ -29,6 +29,13 @@ tests: clean
 	tests/tests
 	rm -f tests/tests
 
+.PHONY: local-tests
+local-tests:
+	$(CC) -I. -o tests/local_test tests/local_test.c $(CFLAGS) $(LDFLAGS)
+	tests/local_test
+	rm -f tests/local_test
+	v test local_test.v
+
 .PHONY: valgrind
 valgrind: tests
 	valgrind --leak-check=full --show-leak-kinds=all --track-origins=yes --tool=memcheck ./tests/tests 2>&1 | awk -F':' '/definitely lost:/ {print $2}'
@@ -60,6 +67,7 @@ clean:
 	rm -f $(NAME).so
 	rm -f example
 	rm -f tests/tests
+	rm -f tests/local_test
 
 .PHONY: example
 example: clean

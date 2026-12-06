@@ -641,6 +641,9 @@ header_cb(char *buffer, size_t size, size_t nmemb, void *userdata)
 static char*
 gh_client_url_encode_path(const char *input);
 
+static char*
+gh_client_url_encode_segment(const char *input);
+
 static void
 gh_client_set_error(gh_client_response_t *response, const char *msg);
 
@@ -768,6 +771,16 @@ gh_client_response_new()
     resp->rate_limit_data = calloc(1, sizeof(gh_client_rate_limit_data_t));
 
     return resp;
+}
+
+static gh_client_response_t*
+gh_client_error_response(const char *msg)
+{
+    gh_client_response_t *response = gh_client_response_new();
+    if (response != NULL) {
+        gh_client_set_error(response, msg);
+    }
+    return response;
 }
 
 static size_t
@@ -961,11 +974,18 @@ gh_url_is_api(const char *url)
            (url[base_len] == '/' || url[base_len] == '\0');
 }
 
+static int
+gh_url_is_https(const char *url)
+{
+    return url != NULL && strncmp(url, "https://", 8) == 0;
+}
+
 static gh_client_response_t*
 gh_client_download_stream(gh_client_t *client, const char *url,
                           const gh_client_download_opts_t *opts,
                           gh_client_write_cb_t write, void *write_userdata,
-                          FILE *fp, int64_t start, int allow_resume)
+                          FILE *fp, int64_t start, int allow_resume,
+                          int include_token)
 {
     gh_client_response_t *response = gh_client_response_new();
     if (response == NULL) {
@@ -977,9 +997,14 @@ gh_client_download_stream(gh_client_t *client, const char *url,
         return response;
     }
 
-    if (!gh_url_is_api(url)) {
-        gh_client_set_error(response,
-                            "error: url must be an api.github.com URL");
+    if (include_token) {
+        if (!gh_url_is_api(url)) {
+            gh_client_set_error(response,
+                                "error: url must be an api.github.com URL");
+            return response;
+        }
+    } else if (!gh_url_is_https(url)) {
+        gh_client_set_error(response, "error: url must be an https URL");
         return response;
     }
 
@@ -1013,8 +1038,10 @@ gh_client_download_stream(gh_client_t *client, const char *url,
 
         struct curl_slist *chunk = NULL;
         chunk = curl_slist_append(chunk, accept_header);
-        chunk = curl_slist_append(chunk, client->token_header);
-        chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+        if (include_token) {
+            chunk = curl_slist_append(chunk, client->token_header);
+            chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+        }
         chunk = curl_slist_append(chunk, client->user_agent);
 
         client->xfer_direction = GH_PROGRESS_DOWNLOAD;
@@ -1128,33 +1155,26 @@ gh_client_download_stream(gh_client_t *client, const char *url,
     return response;
 }
 
-gh_client_response_t*
-gh_client_download_to_file(gh_client_t *client, const char *url,
-                           const gh_client_download_opts_t *opts)
+static gh_client_response_t*
+gh_client_download_to_path(gh_client_t *client, const char *url,
+                           const gh_client_download_opts_t *opts,
+                           int include_token)
 {
     if (opts == NULL || opts->dest_path == NULL || opts->dest_path[0] == '\0') {
-        gh_client_response_t *response = gh_client_response_new();
-        if (response != NULL) {
-            gh_client_set_error(response, "error: dest_path arg is NULL");
-        }
-        return response;
+        return gh_client_error_response("error: dest_path arg is NULL");
     }
 
     if (client == NULL) {
-        gh_client_response_t *response = gh_client_response_new();
-        if (response != NULL) {
-            gh_client_set_error(response, "error: client is NULL");
-        }
-        return response;
+        return gh_client_error_response("error: client is NULL");
     }
 
-    if (!gh_url_is_api(url)) {
-        gh_client_response_t *response = gh_client_response_new();
-        if (response != NULL) {
-            gh_client_set_error(response,
-                                "error: url must be an api.github.com URL");
+    if (include_token) {
+        if (!gh_url_is_api(url)) {
+            return gh_client_error_response(
+                "error: url must be an api.github.com URL");
         }
-        return response;
+    } else if (!gh_url_is_https(url)) {
+        return gh_client_error_response("error: url must be an https URL");
     }
 
     int resume = opts->resume;
@@ -1179,18 +1199,278 @@ gh_client_download_to_file(gh_client_t *client, const char *url,
     }
 
     if (fp == NULL) {
-        gh_client_response_t *response = gh_client_response_new();
-        if (response != NULL) {
-            gh_client_set_error(response,
-                                "error: cannot open destination file");
-        }
-        return response;
+        return gh_client_error_response("error: cannot open destination file");
     }
 
     gh_client_response_t *response = gh_client_download_stream(
-        client, url, opts, gh_file_write, fp, fp, start, 1);
+        client, url, opts, gh_file_write, fp, fp, start, 1, include_token);
     fclose(fp);
     return response;
+}
+
+gh_client_response_t*
+gh_client_download_to_file(gh_client_t *client, const char *url,
+                           const gh_client_download_opts_t *opts)
+{
+    return gh_client_download_to_path(client, url, opts, 1);
+}
+
+gh_client_response_t*
+gh_client_download_public(gh_client_t *client, const char *url,
+                          const gh_client_download_opts_t *opts)
+{
+    return gh_client_download_to_path(client, url, opts, 0);
+}
+
+gh_client_response_t*
+gh_client_repo_archive_download_web(gh_client_t *client, const char *owner,
+                                    const char *repo, const char *ref,
+                                    int ref_kind, int format,
+                                    const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL ||
+        ref == NULL || ref[0] == '\0') {
+        return gh_client_error_response(
+            "error: owner/repo/ref/client is NULL");
+    }
+
+    const char *prefix = NULL;
+    if (ref_kind == GH_ARCHIVE_REF_BRANCH) {
+        prefix = "refs/heads/";
+    } else if (ref_kind == GH_ARCHIVE_REF_TAG) {
+        prefix = "refs/tags/";
+    } else if (ref_kind != GH_ARCHIVE_REF_COMMIT) {
+        return gh_client_error_response("error: invalid archive ref kind");
+    }
+
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_ref == NULL) {
+        return gh_client_error_response("error: unable to encode ref");
+    }
+
+    const char *ext = format == GH_ARCHIVE_ZIPBALL ? "zip" : "tar.gz";
+    char url[DEFAULT_URL_SIZE];
+    int written;
+    if (prefix != NULL) {
+        written = snprintf(url, sizeof(url),
+            "https://github.com/%s/%s/archive/%s%s.%s",
+            owner, repo, prefix, encoded_ref, ext);
+    } else {
+        written = snprintf(url, sizeof(url),
+            "https://github.com/%s/%s/archive/%s.%s",
+            owner, repo, encoded_ref, ext);
+    }
+    free(encoded_ref);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
+}
+
+gh_client_response_t*
+gh_client_repo_contents_download_web(gh_client_t *client, const char *owner,
+                                     const char *repo, const char *path,
+                                     const char *ref,
+                                     const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL ||
+        path == NULL || ref == NULL || ref[0] == '\0') {
+        return gh_client_error_response(
+            "error: owner/repo/path/ref/client is NULL");
+    }
+
+    char *encoded_path = gh_client_url_encode_path(path);
+    char *encoded_ref = gh_client_url_encode_path(ref);
+    if (encoded_path == NULL || encoded_ref == NULL) {
+        free(encoded_path);
+        free(encoded_ref);
+        return gh_client_error_response("error: unable to encode path/ref");
+    }
+
+    char url[DEFAULT_URL_SIZE];
+    int written = snprintf(url, sizeof(url),
+        "https://raw.githubusercontent.com/%s/%s/%s/%s",
+        owner, repo, encoded_ref, encoded_path);
+    free(encoded_path);
+    free(encoded_ref);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
+}
+
+static gh_client_response_t*
+gh_client_repo_commit_file_download_web(gh_client_t *client, const char *owner,
+                                        const char *repo, const char *sha,
+                                        const char *ext,
+                                        const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL ||
+        sha == NULL || sha[0] == '\0') {
+        return gh_client_error_response(
+            "error: owner/repo/sha/client is NULL");
+    }
+
+    char *encoded_sha = gh_client_url_encode_segment(sha);
+    if (encoded_sha == NULL) {
+        return gh_client_error_response("error: unable to encode sha");
+    }
+
+    char url[DEFAULT_URL_SIZE];
+    int written = snprintf(url, sizeof(url),
+        "https://github.com/%s/%s/commit/%s.%s",
+        owner, repo, encoded_sha, ext);
+    free(encoded_sha);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
+}
+
+gh_client_response_t*
+gh_client_repo_commit_diff_download_web(gh_client_t *client,
+                                        const char *owner, const char *repo,
+                                        const char *sha,
+                                        const gh_client_download_opts_t *opts)
+{
+    return gh_client_repo_commit_file_download_web(
+        client, owner, repo, sha, "diff", opts);
+}
+
+gh_client_response_t*
+gh_client_repo_commit_patch_download_web(gh_client_t *client,
+                                         const char *owner, const char *repo,
+                                         const char *sha,
+                                         const gh_client_download_opts_t *opts)
+{
+    return gh_client_repo_commit_file_download_web(
+        client, owner, repo, sha, "patch", opts);
+}
+
+static gh_client_response_t*
+gh_client_repo_compare_file_download_web(gh_client_t *client,
+                                         const char *owner, const char *repo,
+                                         const char *base, const char *head,
+                                         const char *ext,
+                                         const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL ||
+        base == NULL || head == NULL ||
+        base[0] == '\0' || head[0] == '\0') {
+        return gh_client_error_response(
+            "error: owner/repo/base/head/client is NULL");
+    }
+
+    char *encoded_base = gh_client_url_encode_path(base);
+    char *encoded_head = gh_client_url_encode_path(head);
+    if (encoded_base == NULL || encoded_head == NULL) {
+        free(encoded_base);
+        free(encoded_head);
+        return gh_client_error_response("error: unable to encode base/head");
+    }
+
+    char url[DEFAULT_URL_SIZE];
+    int written = snprintf(url, sizeof(url),
+        "https://github.com/%s/%s/compare/%s...%s.%s",
+        owner, repo, encoded_base, encoded_head, ext);
+    free(encoded_base);
+    free(encoded_head);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
+}
+
+gh_client_response_t*
+gh_client_repo_compare_diff_download_web(gh_client_t *client,
+                                         const char *owner, const char *repo,
+                                         const char *base, const char *head,
+                                         int patch,
+                                         const gh_client_download_opts_t *opts)
+{
+    return gh_client_repo_compare_file_download_web(
+        client, owner, repo, base, head, patch ? "patch" : "diff", opts);
+}
+
+static gh_client_response_t*
+gh_client_repo_pull_request_file_download_web(gh_client_t *client,
+    const char *owner, const char *repo, unsigned int number,
+    const char *ext, const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL || number == 0) {
+        return gh_client_error_response(
+            "error: owner/repo/number/client is NULL");
+    }
+
+    char url[DEFAULT_URL_SIZE];
+    int written = snprintf(url, sizeof(url),
+        "https://github.com/%s/%s/pull/%u.%s",
+        owner, repo, number, ext);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
+}
+
+gh_client_response_t*
+gh_client_repo_pull_request_diff_download_web(gh_client_t *client,
+    const char *owner, const char *repo, unsigned int number,
+    int patch, const gh_client_download_opts_t *opts)
+{
+    return gh_client_repo_pull_request_file_download_web(
+        client, owner, repo, number, patch ? "patch" : "diff", opts);
+}
+
+gh_client_response_t*
+gh_client_repo_release_asset_download_web(gh_client_t *client,
+    const char *owner, const char *repo, const char *tag,
+    const char *asset_name, const gh_client_download_opts_t *opts)
+{
+    if (client == NULL || owner == NULL || repo == NULL ||
+        asset_name == NULL || asset_name[0] == '\0') {
+        return gh_client_error_response(
+            "error: owner/repo/asset_name/client is NULL");
+    }
+
+    char *encoded_name = gh_client_url_encode_segment(asset_name);
+    if (encoded_name == NULL) {
+        return gh_client_error_response("error: unable to encode asset name");
+    }
+
+    char url[DEFAULT_URL_SIZE];
+    int written;
+    if (tag == NULL || tag[0] == '\0') {
+        written = snprintf(url, sizeof(url),
+            "https://github.com/%s/%s/releases/latest/download/%s",
+            owner, repo, encoded_name);
+    } else {
+        char *encoded_tag = gh_client_url_encode_path(tag);
+        if (encoded_tag == NULL) {
+            free(encoded_name);
+            return gh_client_error_response("error: unable to encode tag");
+        }
+        written = snprintf(url, sizeof(url),
+            "https://github.com/%s/%s/releases/download/%s/%s",
+            owner, repo, encoded_tag, encoded_name);
+        free(encoded_tag);
+    }
+    free(encoded_name);
+
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: url too long");
+    }
+
+    return gh_client_download_public(client, url, opts);
 }
 
 gh_client_response_t*
@@ -1228,7 +1508,7 @@ gh_client_download_to_sink(gh_client_t *client, const char *url,
     local.resume = 0;
 
     return gh_client_download_stream(client, url, &local, sink->write,
-                                     sink->userdata, NULL, 0, 0);
+                                     sink->userdata, NULL, 0, 0, 1);
 }
 
 static int
@@ -3179,7 +3459,7 @@ gh_client_json_escape(const char *input)
 }
 
 static char*
-gh_client_url_encode_path(const char *input)
+gh_client_url_encode_ex(const char *input, int preserve_slash)
 {
     if (input == NULL) {
         return NULL;
@@ -3199,7 +3479,7 @@ gh_client_url_encode_path(const char *input)
 
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
             (c >= '0' && c <= '9') || c == '-' || c == '.' ||
-            c == '_' || c == '~' || c == '/') {
+            c == '_' || c == '~' || (preserve_slash && c == '/')) {
             encoded[j++] = (char)c;
         } else {
             encoded[j++] = '%';
@@ -3211,6 +3491,18 @@ gh_client_url_encode_path(const char *input)
     encoded[j] = '\0';
 
     return encoded;
+}
+
+static char*
+gh_client_url_encode_path(const char *input)
+{
+    return gh_client_url_encode_ex(input, 1);
+}
+
+static char*
+gh_client_url_encode_segment(const char *input)
+{
+    return gh_client_url_encode_ex(input, 0);
 }
 
 static int

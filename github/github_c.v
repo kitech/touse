@@ -24,6 +24,14 @@ fn C.gh_client_clear_progress_callback(client voidptr)
 // Streaming download / upload
 fn C.gh_client_download_to_file(client voidptr, url &char, opts voidptr) &Response
 fn C.gh_client_download_to_sink(client voidptr, url &char, sink voidptr, opts voidptr) &Response
+fn C.gh_client_download_public(client voidptr, url &char, opts voidptr) &Response
+fn C.gh_client_repo_archive_download_web(client voidptr, owner &char, repo &char, ref &char, ref_kind int, format int, opts voidptr) &Response
+fn C.gh_client_repo_contents_download_web(client voidptr, owner &char, repo &char, path &char, ref &char, opts voidptr) &Response
+fn C.gh_client_repo_commit_diff_download_web(client voidptr, owner &char, repo &char, sha &char, opts voidptr) &Response
+fn C.gh_client_repo_commit_patch_download_web(client voidptr, owner &char, repo &char, sha &char, opts voidptr) &Response
+fn C.gh_client_repo_compare_diff_download_web(client voidptr, owner &char, repo &char, base &char, head &char, patch int, opts voidptr) &Response
+fn C.gh_client_repo_pull_request_diff_download_web(client voidptr, owner &char, repo &char, number u32, patch int, opts voidptr) &Response
+fn C.gh_client_repo_release_asset_download_web(client voidptr, owner &char, repo &char, tag &char, asset_name &char, opts voidptr) &Response
 fn C.gh_client_repo_release_asset_download(client voidptr, owner &char, repo &char, id u32, opts voidptr) &Response
 fn C.gh_client_repo_archive_download(client voidptr, owner &char, repo &char, ref &char, format int, opts voidptr) &Response
 fn C.gh_client_repo_git_blob_download(client voidptr, owner &char, repo &char, sha &char, opts voidptr) &Response
@@ -917,6 +925,75 @@ pub fn (c &Client) download_to_file(url string, opts &DownloadOpts) &Response {
     return C.gh_client_download_to_file(c.ptr, &char(url.str), voidptr(&copts))
 }
 
+// 公共 web 下载：任意 https:// URL，不发送 token
+pub fn (c &Client) download_public(url string, opts &DownloadOpts) &Response {
+    copts := download_opts_to_c(opts)
+    return C.gh_client_download_public(c.ptr, &char(url.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_archive_download_web(owner string, repo string, ref string, ref_kind int, format int, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_archive_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(ref.str), ref_kind, format, voidptr(&copts))
+}
+
+pub fn (c &Client) repo_contents_download_web(owner string, repo string, path string, ref string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_contents_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(path.str), &char(ref.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_commit_diff_download_web(owner string, repo string, sha string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_commit_diff_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_commit_patch_download_web(owner string, repo string, sha string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_commit_patch_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(sha.str), voidptr(&copts))
+}
+
+pub fn (c &Client) repo_compare_diff_download_web(owner string, repo string, base string, head string, patch bool, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_compare_diff_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(base.str), &char(head.str), if patch { 1 } else { 0 }, voidptr(&copts))
+}
+
+pub fn (c &Client) repo_pull_request_diff_download_web(owner string, repo string, number u32, patch bool, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_pull_request_diff_download_web(c.ptr, &char(owner.str), &char(repo.str), number, if patch { 1 } else { 0 }, voidptr(&copts))
+}
+
+pub fn (c &Client) repo_release_asset_download_web(owner string, repo string, tag string, asset_name string, dest_path string, resume bool) &Response {
+    opts := DownloadOpts{
+        dest_path: dest_path
+        resume: if resume { 1 } else { 0 }
+    }
+    copts := download_opts_to_c(&opts)
+    return C.gh_client_repo_release_asset_download_web(c.ptr, &char(owner.str), &char(repo.str), &char(tag.str), &char(asset_name.str), voidptr(&copts))
+}
+
 // 下载到调用方提供的 sink；resume/retry 会被忽略
 pub fn (c &Client) download_to_sink(url string, sink &Sink, opts &DownloadOpts) &Response {
     csink := CSink{
@@ -991,6 +1068,9 @@ pub fn (c &Client) repo_git_blob_create_from_file(owner string, repo string, fil
 
 // 归档格式，传给 repo_archive_download 的 format 参数
 pub const (
-    archive_tarball = 0
-    archive_zipball = 1
+    archive_tarball    = 0
+    archive_zipball    = 1
+    archive_ref_branch = 0
+    archive_ref_tag    = 1
+    archive_ref_commit = 2
 )

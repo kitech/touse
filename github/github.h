@@ -203,6 +203,15 @@ enum gh_archive_format {
 };
 
 /**
+ * Reference kind for gh_client_repo_archive_download_web.
+ */
+enum gh_archive_ref_kind {
+    GH_ARCHIVE_REF_BRANCH = 0,
+    GH_ARCHIVE_REF_TAG    = 1,
+    GH_ARCHIVE_REF_COMMIT = 2
+};
+
+/**
  * Contains the states to choose from when listing objects.
  */
 enum gh_item_list_state {
@@ -386,6 +395,50 @@ gh_client_response_t*
 gh_client_download_to_sink(gh_client_t *client, const char *url,
                            const gh_client_sink_t *sink,
                            const gh_client_download_opts_t *opts);
+
+/**
+ * Download any https:// URL without sending credentials. Intended for public
+ * GitHub web endpoints such as raw.githubusercontent.com, archive/download
+ * URLs on github.com, and commit/PR diff/patch URLs.
+ */
+gh_client_response_t*
+gh_client_download_public(gh_client_t *client, const char *url,
+                          const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_archive_download_web(gh_client_t *client, const char *owner,
+    const char *repo, const char *ref, int ref_kind, int format,
+    const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_contents_download_web(gh_client_t *client, const char *owner,
+    const char *repo, const char *path, const char *ref,
+    const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_commit_diff_download_web(gh_client_t *client,
+    const char *owner, const char *repo, const char *sha,
+    const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_commit_patch_download_web(gh_client_t *client,
+    const char *owner, const char *repo, const char *sha,
+    const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_compare_diff_download_web(gh_client_t *client,
+    const char *owner, const char *repo, const char *base, const char *head,
+    int patch, const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_pull_request_diff_download_web(gh_client_t *client,
+    const char *owner, const char *repo, unsigned int number,
+    int patch, const gh_client_download_opts_t *opts);
+
+gh_client_response_t*
+gh_client_repo_release_asset_download_web(gh_client_t *client,
+    const char *owner, const char *repo, const char *tag,
+    const char *asset_name, const gh_client_download_opts_t *opts);
 
 /**
  * Download a release asset (binary content) to a file.

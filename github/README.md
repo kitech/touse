@@ -178,6 +178,60 @@ sink := github.new_sink(on_chunk, unsafe { nil })
 res := client.download_to_sink(url, &sink, &opts)
 ```
 
+### Public web downloads
+
+For public repositories, GitHub's web endpoints can be used without a token.
+`gh_client_download_public()` accepts any `https://` URL and never sends
+`Authorization`.
+
+```c
+gh_client_download_opts_t dl = {
+    .dest_path = "/tmp/file.zip",
+    .resume = 1,
+};
+
+gh_client_download_public(client,
+    "https://raw.githubusercontent.com/owner/repo/main/README.md", &dl);
+
+gh_client_repo_archive_download_web(client, "owner", "repo", "main",
+    GH_ARCHIVE_REF_BRANCH, GH_ARCHIVE_ZIPBALL, &dl);
+
+gh_client_repo_contents_download_web(client, "owner", "repo",
+    "src/main.c", "main", &dl);
+
+gh_client_repo_commit_diff_download_web(client, "owner", "repo",
+    "<commit-sha>", &dl);
+
+gh_client_repo_release_asset_download_web(client, "owner", "repo",
+    "v1.0.0", "asset.zip", &dl);
+```
+
+Mappings:
+
+| Function | Web URL |
+|---|---|
+| archive | `https://github.com/{owner}/{repo}/archive/refs/heads/{branch}.zip` / `refs/tags/{tag}.zip` / `{sha}.zip` |
+| release asset | `https://github.com/{owner}/{repo}/releases/download/{tag}/{asset}` or `/releases/latest/download/{asset}` |
+| contents | `https://raw.githubusercontent.com/{owner}/{repo}/{ref}/{path}` |
+| commit diff/patch | `https://github.com/{owner}/{repo}/commit/{sha}.diff` / `.patch` |
+| compare diff/patch | `https://github.com/{owner}/{repo}/compare/{base}...{head}.diff` / `.patch` |
+| PR diff/patch | `https://github.com/{owner}/{repo}/pull/{n}.diff` / `.patch` |
+
+Notes:
+- Public repositories only; private repositories use the API functions with
+  a token.
+- `download_public` does not send credentials to any host.
+- Web endpoints are not all documented; commit/PR diff and Atom feeds are
+  unofficial. Rate limits are not guaranteed.
+
+V:
+
+```v
+dl := github.new_download_opts('/tmp/file.zip', true)
+res := client.repo_archive_download_web('owner', 'repo', 'main',
+    github.archive_ref_branch, github.archive_zipball, &dl)
+```
+
 ### Streaming uploads
 
 ```c
