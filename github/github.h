@@ -476,6 +476,74 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
                             const char *data);
 
 /**
+ * Create a blob. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"content":"<base64-content>","encoding":"base64"}'
+ */
+gh_client_response_t*
+gh_client_repo_git_blob_create(const char *owner, const char *repo,
+                               const char *data);
+
+/**
+ * Create a tree. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"tree":[{"path":"file.txt","mode":"100644","type":"blob",
+ *   "sha":"<blob-sha>"}]}'
+ */
+gh_client_response_t*
+gh_client_repo_git_tree_create(const char *owner, const char *repo,
+                               const char *data);
+
+/**
+ * Create a commit. An orphan commit is created when data contains
+ * '"parents":[]'. The response memory needs to be freed by the caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"message":"<message>","tree":"<tree-sha>","parents":[]}'
+ */
+gh_client_response_t*
+gh_client_repo_git_commit_create(const char *owner, const char *repo,
+                                 const char *data);
+
+/**
+ * Create a git reference. The response memory needs to be freed by the
+ * caller.
+ *
+ * data argument must be JSON in the following format:
+ * '{"ref":"refs/heads/my_branch","sha":"<commit-sha>"}'
+ */
+gh_client_response_t*
+gh_client_repo_git_ref_create(const char *owner, const char *repo,
+                              const char *data);
+
+/**
+ * Delete a git reference. ref must be given without the "refs/" prefix, for
+ * example "heads/my_branch" or "tags/my_tag". The response memory needs to be
+ * freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_git_ref_delete(const char *owner, const char *repo,
+                              const char *ref);
+
+/**
+ * Create an orphan branch, i.e. a branch that has no parent commits. This
+ * performs the three Git Data API calls required by GitHub: create a tree,
+ * create a commit with an empty parents array, and create the branch ref.
+ * When tree_json is NULL or empty an empty tree ("[]") is used. The response
+ * of the final ref creation is returned and needs to be freed by the caller.
+ *
+ * tree_json must be a JSON array in the following format:
+ * '[{"path":"file.txt","mode":"100644","type":"blob",
+ *   "sha":"<blob-sha>"}]'
+ */
+gh_client_response_t*
+gh_client_repo_branch_create_orphan(const char *owner, const char *repo,
+                                    const char *branch, const char *message,
+                                    const char *tree_json);
+
+/**
  * Retrieve a list of open pull requests. The response memory needs to be freed
  * by the caller.
  */

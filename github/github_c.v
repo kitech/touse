@@ -34,6 +34,16 @@ fn C.gh_client_repo_release_asset_delete(owner &char, repo &char, asset_id u32) 
 fn C.gh_client_repo_release_asset_upload(upload_url &char, name &char, label &char, file_path &char) &Response
 
 
+// Git Data
+fn C.gh_client_repo_git_blob_create(owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_tree_create(owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_commit_create(owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_ref_create(owner &char, repo &char, data &char) &Response
+fn C.gh_client_repo_git_ref_delete(owner &char, repo &char, ref_name &char) &Response
+
+// Branch
+fn C.gh_client_repo_branch_create_orphan(owner &char, repo &char, branch &char, message &char, tree_json &char) &Response
+
 pub struct RateLimitData {
     limit      u64
     remaining  u64
@@ -208,4 +218,30 @@ pub fn strip_prefix(json_str string) string {
         return json_str[1..]
     }
     return json_str
+}
+
+// Git Data 薄封装
+pub fn repo_git_blob_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_blob_create(&char(owner.str), &char(repo.str), &char(data.str))
+}
+
+pub fn repo_git_tree_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_tree_create(&char(owner.str), &char(repo.str), &char(data.str))
+}
+
+pub fn repo_git_commit_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_commit_create(&char(owner.str), &char(repo.str), &char(data.str))
+}
+
+pub fn repo_git_ref_create(owner string, repo string, data string) &Response {
+    return C.gh_client_repo_git_ref_create(&char(owner.str), &char(repo.str), &char(data.str))
+}
+
+pub fn repo_git_ref_delete(owner string, repo string, ref_name string) &Response {
+    return C.gh_client_repo_git_ref_delete(&char(owner.str), &char(repo.str), &char(ref_name.str))
+}
+
+// 孤儿分支薄封装
+pub fn branch_create_orphan(owner string, repo string, branch string, message string, tree_json string) &Response {
+    return C.gh_client_repo_branch_create_orphan(&char(owner.str), &char(repo.str), &char(branch.str), &char(message.str), &char(tree_json.str))
 }
