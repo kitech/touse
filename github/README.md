@@ -19,12 +19,16 @@ gh_client_free();
 
 ### Error Handling
 
-If an error occurs during the call, the error will be put into the `response->err_msg` field and `response->resp` will be set to `NULL`.
+Transport errors (DNS, TLS, timeout, ...) put the curl message into
+`response->err_msg` and set `response->resp` to `NULL`.
+
+HTTP errors (status >= 400) keep the error body in `response->resp` and
+set `response->err_msg` to `HTTP <code>`.
 
 ```c
 gh_client_response_t *res = gh_client_repo_release_by_tag("briandowns", "spinner", "v1.29.16");
-if (res->err_msg != NULL) {
-    fprintf(stderr, "%s\n", res->err_msg);
+if (!gh_client_response_ok(res)) {
+    fprintf(stderr, "%s\n", res->err_msg != NULL ? res->err_msg : "unknown error");
     gh_client_response_free(res);
 }
 ```

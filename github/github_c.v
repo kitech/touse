@@ -286,7 +286,43 @@ fn cstring_to_string(cstr &char) string {
     return unsafe { tos_clone(&u8(cstr)) }
 }
 
-fn (r Response) str() string {
+// 初始化/释放
+pub fn init(token string) int {
+    return C.gh_client_init(&char(token.str))
+}
+
+pub fn set_user_agent(ua string) {
+    C.gh_client_set_user_agent(&char(ua.str))
+}
+
+pub fn free() {
+    C.gh_client_free()
+}
+
+pub fn response_free(res &Response) {
+    C.gh_client_response_free(res)
+}
+
+// 是否成功（2xx）
+pub fn (r &Response) ok() bool {
+    if isnil(r) {
+        return false
+    }
+    return r.resp_code >= 200 && r.resp_code < 300
+}
+
+// 返回 err_msg，无错误时为空字符串
+pub fn (r &Response) err() string {
+    if isnil(r) {
+        return 'response is nil'
+    }
+    return cstring_to_string(r.err_msg)
+}
+
+pub fn (r &Response) str() string {
+    if isnil(r) {
+        return ''
+    }
     return cstring_to_string(r.resp)
 }
 

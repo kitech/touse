@@ -57,13 +57,11 @@
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, cb);         \
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)response);
 
-#define CURL_CALL_ERROR_CHECK                                        \
-    if (res != CURLE_OK) {                                           \
-        char *err_msg = (char *)curl_easy_strerror(res);             \
-        response->err_msg = calloc(strlen(err_msg)+1, sizeof(char)); \
-        strcpy(response->err_msg, err_msg);                          \
-        curl_slist_free_all(chunk);                                  \
-        return response;                                             \
+#define CURL_CALL_ERROR_CHECK                           \
+    gh_client_response_finish(curl, response, res);     \
+    if (res != CURLE_OK) {                              \
+        curl_slist_free_all(chunk);                     \
+        return response;                                \
     }
 
 static CURL *curl = NULL;
@@ -145,9 +143,15 @@ cb(char *data, size_t size, size_t nmemb, void *clientp)
     gh_client_response_t *res = (gh_client_response_t*)clientp;
 
     if (res->resp == NULL) {
-        res->resp = calloc(res->size + realsize+1, sizeof(char));
-    }else {
-        char *ptr = realloc(res->resp, res->size + realsize+1);
+        res->resp = calloc(res->size + realsize + 1, sizeof(char));
+        if (res->resp == NULL) {
+            return 0;
+        }
+    } else {
+        char *ptr = realloc(res->resp, res->size + realsize + 1);
+        if (ptr == NULL) {
+            return 0;
+        }
         res->resp = ptr;
     }
 
@@ -176,14 +180,14 @@ parse_link_header(const char *header, link_t *links, int count)
         char *url_start = strchr(token, '<');
         char *url_end = strchr(token, '>');
         char *rel_start = strstr(token, "rel=\"");
-        char *rel_end = strchr(rel_start, '\"');
+        char *rel_end = rel_start != NULL ? strchr(rel_start, '\"') : NULL;
 
         if (url_start && url_end && rel_start && rel_end) {
             *url_end = '\0';
             *rel_end = '\0';
 
-            strcpy(links[link_count].url, url_start + 1);
-            strcpy(links[link_count].rel, rel_start + 5);
+            snprintf(links[link_count].url, GH_MAX_URL_LEN, "%s", url_start + 1);
+            snprintf(links[link_count].rel, GH_MAX_URL_LEN, "%s", rel_start + 5);
 
             link_count++;
         }
@@ -214,8 +218,20 @@ header_cb(char *buffer, size_t size, size_t nmemb, void *userdata)
 {
     size_t total_size = size * nmemb;
     gh_client_response_t *response = (gh_client_response_t*)userdata;
+    char line_buffer[4096];
+    size_t copy_size = total_size;
 
-    char *line = strtok(buffer, "\r\n");
+    if (response == NULL || response->rate_limit_data == NULL) {
+        return total_size;
+    }
+
+    if (copy_size >= sizeof(line_buffer)) {
+        copy_size = sizeof(line_buffer) - 1;
+    }
+    memcpy(line_buffer, buffer, copy_size);
+    line_buffer[copy_size] = '\0';
+
+    char *line = strtok(line_buffer, "\r\n");
     char *key = strsep(&line, ":");
     char *value = strsep(&line, "\n");
 
@@ -260,28 +276,70 @@ header_cb(char *buffer, size_t size, size_t nmemb, void *userdata)
             }
 
             link_t links[link_count];
-            parse_link_header(value, links, link_count);
-            
+            memset(links, 0, sizeof(links));
+            int parsed = parse_link_header(value, links, link_count);
 
-            for (int i = 0; i < link_count; i++) {
+            for (int i = 0; i < parsed; i++) {
                 if (strstr(links[i].rel, "first\"") != NULL) {
-                    strcpy(response->first_link, links[i].url);
+                    snprintf(response->first_link, sizeof(response->first_link), "%s", links[i].url);
                 }
                 if (strstr(links[i].rel, "prev\"") != NULL) {
-                    strcpy(response->prev_link, links[i].url);
+                    snprintf(response->prev_link, sizeof(response->prev_link), "%s", links[i].url);
                 }
                 if (strstr(links[i].rel, "next") != NULL) {
-                    strcpy(response->next_link, links[i].url);
+                    snprintf(response->next_link, sizeof(response->next_link), "%s", links[i].url);
                 }
 
                 if (strstr(links[i].rel, "last\"") != NULL) {
-                    strcpy(response->last_link, links[i].url);
+                    snprintf(response->last_link, sizeof(response->last_link), "%s", links[i].url);
                 }
             }
         }
     }
 
     return total_size;
+}
+
+static char*
+gh_client_url_encode_path(const char *input);
+
+static void
+gh_client_set_error(gh_client_response_t *response, const char *msg);
+
+/**
+ * Store the HTTP status code and turn curl/HTTP failures into err_msg.
+ */
+static void
+gh_client_response_finish(CURL *handle, gh_client_response_t *response,
+                          CURLcode res)
+{
+    long code = 0;
+
+    if (handle != NULL) {
+        curl_easy_getinfo(handle, CURLINFO_RESPONSE_CODE, &code);
+    }
+
+    if (code < 0) {
+        code = 0;
+    }
+    response->resp_code = (uint16_t)code;
+
+    if (res != CURLE_OK) {
+        gh_client_set_error(response, curl_easy_strerror(res));
+        if (response->resp != NULL) {
+            free(response->resp);
+            response->resp = NULL;
+        }
+        response->size = 0;
+        return;
+    }
+
+    if (code >= 400 && response->err_msg == NULL) {
+        char msg[32];
+
+        snprintf(msg, sizeof(msg), "HTTP %ld", code);
+        gh_client_set_error(response, msg);
+    }
 }
 
 /**
@@ -291,6 +349,10 @@ static inline gh_client_response_t*
 gh_client_response_new()
 {
     gh_client_response_t *resp = calloc(1, sizeof(gh_client_response_t));
+    if (resp == NULL) {
+        return NULL;
+    }
+
     resp->rate_limit_data = calloc(1, sizeof(gh_client_rate_limit_data_t));
 
     return resp;
@@ -315,24 +377,9 @@ gh_client_octocat_says()
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)response);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
-    if (res != CURLE_OK) {
-        char *err_msg = (char*)curl_easy_strerror(res);
-        if (err_msg != NULL) {
-            response->err_msg = calloc(strlen(err_msg)+1, sizeof(char));
-            strcpy(response->err_msg, err_msg);
-        } else {
-            response->err_msg = calloc(strlen(response->resp)+1, sizeof(char));
-            strcpy(response->err_msg, response->resp);
-            free(response->resp);
-            response->resp = NULL;
-        }
+    gh_client_response_finish(curl, response, res);
 
-        curl_slist_free_all(chunk);
-
-        return response;
-    }
     curl_slist_free_all(chunk);
 
     return response;
@@ -380,7 +427,6 @@ gh_client_repo_list_by_org_name(const char *owner,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -436,7 +482,6 @@ gh_client_repo_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -485,7 +530,6 @@ gh_client_repo_release_asset_update(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -531,7 +575,6 @@ gh_client_repo_release_asset_delete(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -564,31 +607,85 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
         return response;
     }
     
-    fseek(fp, 0, SEEK_END);
+    if (fseek(fp, 0, SEEK_END) != 0) {
+        fclose(fp);
+        gh_client_set_error(response, "error: cannot read file");
+        return response;
+    }
+
     long file_size = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    
-    char *file_data = malloc(file_size);
-    fread(file_data, 1, file_size, fp);
+    if (file_size < 0 || fseek(fp, 0, SEEK_SET) != 0) {
+        fclose(fp);
+        gh_client_set_error(response, "error: cannot read file");
+        return response;
+    }
+
+    char *file_data = malloc(file_size > 0 ? (size_t)file_size : 1);
+    if (file_data == NULL) {
+        fclose(fp);
+        gh_client_set_error(response, "error: cannot allocate file buffer");
+        return response;
+    }
+
+    if (file_size > 0 &&
+        fread(file_data, 1, (size_t)file_size, fp) != (size_t)file_size) {
+        fclose(fp);
+        free(file_data);
+        gh_client_set_error(response, "error: cannot read file");
+        return response;
+    }
     fclose(fp);
-    
+
     char url[DEFAULT_URL_SIZE] = {0};
-    strncpy(url, upload_url, DEFAULT_URL_SIZE - 1);
-    
-    if (strstr(url, "?") == NULL) {
-        strcat(url, "?");
-    } else {
-        strcat(url, "&");
+    char *encoded_name = NULL;
+    char *encoded_label = NULL;
+    int written = 0;
+
+    if (name != NULL) {
+        encoded_name = gh_client_url_encode_path(name);
+        if (encoded_name == NULL) {
+            free(file_data);
+            gh_client_set_error(response, "error: unable to encode asset name");
+            return response;
+        }
     }
-    
-    strcat(url, "name=");
-    if (name) strcat(url, name);
-    
-    if (label && strlen(label) > 0) {
-        strcat(url, "&label=");
-        strcat(url, label);
+
+    if (label != NULL && label[0] != '\0') {
+        encoded_label = gh_client_url_encode_path(label);
+        if (encoded_label == NULL) {
+            free(encoded_name);
+            free(file_data);
+            gh_client_set_error(response, "error: unable to encode asset label");
+            return response;
+        }
     }
-    
+
+    written = snprintf(url, sizeof(url), "%s%sname=%s", upload_url,
+                       strstr(upload_url, "?") == NULL ? "?" : "&",
+                       encoded_name != NULL ? encoded_name : "");
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        free(encoded_name);
+        free(encoded_label);
+        free(file_data);
+        gh_client_set_error(response, "error: upload url too long");
+        return response;
+    }
+
+    if (encoded_label != NULL) {
+        size_t used = (size_t)written;
+        written = snprintf(url + used, sizeof(url) - used, "&label=%s", encoded_label);
+        if (written < 0 || (size_t)written >= sizeof(url) - used) {
+            free(encoded_name);
+            free(encoded_label);
+            free(file_data);
+            gh_client_set_error(response, "error: upload url too long");
+            return response;
+        }
+    }
+
+    free(encoded_name);
+    free(encoded_label);
+
     CURL *curl = curl_easy_init();
     if (curl == NULL) {
         response->err_msg = calloc(30, sizeof(char));
@@ -617,11 +714,8 @@ gh_client_repo_release_asset_upload(const char *upload_url, const char *name,
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, (void*)response);
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
-    if (res != CURLE_OK) {
-        response->err_msg = calloc(50, sizeof(char));
-        strcpy(response->err_msg, curl_easy_strerror(res));
-    }
+
+    gh_client_response_finish(curl, response, res);
 
     free(file_data);
     curl_slist_free_all(chunk);
@@ -663,7 +757,6 @@ gh_client_repo_create(const char *owner, const char *data)
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -695,7 +788,6 @@ gh_client_repo_create_personal(const char *data)
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -745,7 +837,6 @@ gh_client_repo_create_from_template(const char *template_owner,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -792,7 +883,6 @@ gh_client_repo_update(const char *owner, const char *repo, const char *data)
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -850,7 +940,6 @@ gh_client_repo_languages_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -890,7 +979,6 @@ gh_client_repo_delete(const char *owner, const char *repo)
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -948,7 +1036,6 @@ gh_client_repo_releases_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -988,7 +1075,6 @@ gh_client_repo_releases_latest(const char *owner, const char *repo)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1030,7 +1116,6 @@ gh_client_repo_release_by_tag(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1075,7 +1160,6 @@ gh_client_repo_release_by_id(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1124,7 +1208,6 @@ gh_client_repo_release_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -1177,7 +1260,6 @@ gh_client_repo_release_update(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -1223,7 +1305,6 @@ gh_client_repo_release_delete(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -1272,7 +1353,6 @@ gh_client_repo_release_gen_notes(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1333,7 +1413,6 @@ gh_client_repo_release_assets_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1379,7 +1458,6 @@ gh_client_repo_release_asset_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1434,7 +1512,6 @@ gh_client_repo_stargasers_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1522,7 +1599,6 @@ gh_client_repo_commits_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1581,7 +1657,6 @@ gh_client_repo_pr_commits_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1624,7 +1699,6 @@ gh_client_repo_commit_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1669,7 +1743,6 @@ gh_client_repo_commits_compare(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1724,7 +1797,6 @@ gh_client_repo_branches_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1766,7 +1838,6 @@ gh_client_repo_branch_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1817,7 +1888,6 @@ gh_client_repo_branch_rename(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1866,7 +1936,6 @@ gh_client_repo_branch_sync_upstream(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1915,7 +1984,6 @@ gh_client_repo_branch_merge(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -1938,7 +2006,7 @@ gh_client_set_error(gh_client_response_t *response, const char *msg)
     strcpy(response->err_msg, msg);
 }
 
-static int
+int
 gh_client_response_ok(const gh_client_response_t *response)
 {
     if (response == NULL) {
@@ -2113,7 +2181,6 @@ gh_client_repo_git_blob_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2161,7 +2228,6 @@ gh_client_repo_git_blob_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2210,7 +2276,6 @@ gh_client_repo_git_tree_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2262,7 +2327,6 @@ gh_client_repo_git_tree_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2311,7 +2375,6 @@ gh_client_repo_git_commit_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2359,7 +2422,6 @@ gh_client_repo_git_commit_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2408,7 +2470,6 @@ gh_client_repo_git_ref_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2465,7 +2526,6 @@ gh_client_repo_git_ref_delete(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2520,7 +2580,6 @@ gh_client_repo_git_ref_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2575,7 +2634,6 @@ gh_client_repo_git_ref_matching_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2638,7 +2696,6 @@ gh_client_repo_git_ref_update(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2687,7 +2744,6 @@ gh_client_repo_git_tag_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2735,7 +2791,6 @@ gh_client_repo_git_tag_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2941,7 +2996,6 @@ gh_client_repo_pull_request_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -2988,7 +3042,6 @@ gh_client_repo_pull_request_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3037,7 +3090,6 @@ gh_client_repo_pull_request_create(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3090,7 +3142,6 @@ gh_client_repo_pull_request_update(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3151,7 +3202,6 @@ gh_client_repo_pull_request_files_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3197,7 +3247,6 @@ gh_client_repo_pull_request_merged_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3247,7 +3296,6 @@ gh_client_repo_pull_request_merge(const char *owner, const char *repo,
     }
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3272,7 +3320,6 @@ gh_client_user_logged_in_get()
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3303,7 +3350,6 @@ gh_client_user_by_id_get(const char *username)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3335,7 +3381,6 @@ gh_client_user_by_id_hovercard_get(const char *username)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3373,7 +3418,6 @@ gh_client_user_blocked_list(const gh_client_req_list_opts_t *opts)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3404,7 +3448,6 @@ gh_client_user_blocked_by_id(const char *username)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3436,7 +3479,6 @@ gh_client_user_block_by_id(const char *username)
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "PUT"); 
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3468,7 +3510,6 @@ gh_client_user_unblock_by_id(const char *username)
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE"); 
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3506,7 +3547,6 @@ gh_client_user_followers_list(const gh_client_req_list_opts_t *opts)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3530,7 +3570,6 @@ gh_client_user_rate_limit_info()
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3578,7 +3617,6 @@ gh_client_user_stars_list(const char *user,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3626,7 +3664,6 @@ gh_client_user_repositories_list(const char *user,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3714,7 +3751,6 @@ gh_client_issues_for_user_list(const gh_client_issues_req_opts_t *opts)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3817,7 +3853,6 @@ gh_client_issues_by_repo_list(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3865,7 +3900,6 @@ gh_client_issue_create(const char *owner, const char *repo, const char *data)
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -3910,7 +3944,6 @@ gh_client_issue_get(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -3963,7 +3996,6 @@ gh_client_issue_update(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4017,7 +4049,6 @@ gh_client_issue_lock(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_POSTFIELDS, data);
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4064,7 +4095,6 @@ gh_client_issue_unlock(const char *owner, const char *repo,
     curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, "DELETE");
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4114,7 +4144,6 @@ gh_client_events_by_org_list(const char *owner,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -4162,7 +4191,6 @@ gh_client_events_by_user_list(const char *user,
     SET_BASIC_CURL_CONFIG;
     
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
     CURL_CALL_ERROR_CHECK;
 
     curl_slist_free_all(chunk);
@@ -4194,7 +4222,6 @@ gh_client_actions_billing_by_org(const char *org)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4234,7 +4261,6 @@ gh_client_metrics_community_profile(const char *owner, const char *repo)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4293,7 +4319,6 @@ gh_client_metrics_repository_clones(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4333,7 +4358,6 @@ gh_client_metrics_top_referral_paths(const char *owner, const char *repo)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4373,7 +4397,6 @@ gh_client_metrics_top_referral_sources(const char *owner, const char *repo)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4432,7 +4455,6 @@ gh_client_metrics_page_views(const char *owner, const char *repo,
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4456,7 +4478,6 @@ gh_client_codes_of_conduct_list()
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);
@@ -4487,7 +4508,6 @@ gh_client_code_of_conduct_get_by_key(const char *key)
     SET_BASIC_CURL_CONFIG;
 
     CURLcode res = curl_easy_perform(curl);
-    curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &response->resp_code);
 
     CURL_CALL_ERROR_CHECK;
     curl_slist_free_all(chunk);

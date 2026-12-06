@@ -215,6 +215,12 @@ void
 gh_client_response_free(gh_client_response_t *res);
 
 /**
+ * Return non-zero when the response carries a 2xx status code.
+ */
+int
+gh_client_response_ok(const gh_client_response_t *response);
+
+/**
  * Retrieve an octocat response giving an interesitng saying. The response
  * memory needs to be freed by the caller.
  */
