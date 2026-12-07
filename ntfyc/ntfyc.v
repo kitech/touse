@@ -1,10 +1,14 @@
 module ntfyc
 
+// import cJSON.o without conflict
+import json as v0json
+//import vcp.json as v0json
+
 // ===== C flags / includes =====
 #flag -I@DIR/include -I@DIR/src -I@DIR/../3rdparty/cJSON
 #flag @DIR/src/ntfyc_proto.o
 #flag @DIR/src/ntfyc_http.o
-#flag @DIR/build/cJSON.o
+// #flag @DIR/build/cJSON.o
 #flag -lcurl
 $if windows {
 	#flag -lws2_32

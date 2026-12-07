@@ -1,11 +1,15 @@
 module pushc
 
+// import cJSON.o without conflict
+import json as v0json
+//import vcp.json as v0json
+
 // ===== C flags / includes =====
 #flag -I@DIR/include -I@DIR/src -I@DIR/third_party
 #flag @DIR/src/pushc_crypto.o
 #flag @DIR/src/pushc_proto.o
 #flag @DIR/src/pushc_transport.o
-#flag @DIR/src/cJSON/cJSON.o
+// #flag @DIR/src/cJSON/cJSON.o
 #flag -lssl -lcrypto -lcurl
 $if windows {
 	#flag -lws2_32 -lcrypt32
