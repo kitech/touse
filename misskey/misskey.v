@@ -709,10 +709,11 @@ pub fn (c &Client) drive_files_upload_from_url_raw(url string, folder_id string,
 }
 
 pub struct DownloadOptions {
-	url             string
-	file_id         string
-	output_path     string
-	resume_from     int
+pub:
+	url              string
+	file_id          string
+	output_path      string
+	resume_from      int
 	follow_redirects bool
 }
 
