@@ -147,8 +147,11 @@ pub type Cif = C.ffi_cif
 @[typedef]
 pub struct C.ffi_cif {}
 
-
+$if $d('vc503', false) {
+fn C.ffi_prep_cif(&Cif, int, int, voidptr, voidptr) int
+} $else {
 fn C.ffi_prep_cif(&Cif, voidptr, int, voidptr, voidptr) int
+}
 
 pub fn prep_cif0(cif &Cif, rtype voidptr, atypes []voidptr) int {
 	// log.info("${@LOCATION}, ${rtype}, ${atypes.len}")
