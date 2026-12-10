@@ -62,7 +62,7 @@ mut:
 
 @[params]
 struct NetsoConfig {
-	max     int    = 20
+	max     int    = 15 // 20
 	sites   string = ''
 	timeout int    = 20
 }
@@ -2841,8 +2841,8 @@ fn handle_netso(args []string) {
 			break
 		}
 	}
-	if query.len <= 3 {
-		eprintln('错误: netso 需要一个长度 > 3 的关键词')
+	if query.len < 3 {
+		eprintln('错误: netso 需要一个长度 >= 3 的关键词')
 		eprintln('用法: zpkg netso <关键词> [--max N] [--sites a,b,c] [--timeout N]')
 		exit(1)
 	}

@@ -74,3 +74,22 @@ fn test_dom_helpers() {
 		assert dom_text(n) == 'world'
 	}
 }
+
+fn test_clpm_parse() {
+	html := '<html><body><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"keyword":"json","projects":[{"name":"cl-json","description":"JSON in Lisp","dist_version":"2022-07-08"},{"name":"cl+ssl","description":"SSL","dist_version":"2026-11-29"}]}}}</script></body></html>'
+	items := parse_quickdocs_search(html, 1) or { panic('$err') }
+	assert items.len == 1
+	assert items[0].manager == 'clpm'
+	assert items[0].name == 'cl-json'
+	assert items[0].version == '2022-07-08'
+	assert items[0].desc == 'JSON in Lisp'
+	assert items[0].url == 'https://quickdocs.org/cl-json'
+
+	items2 := parse_quickdocs_search(html, 10) or { panic('$err') }
+	assert items2.len == 2
+	assert items2[1].url == 'https://quickdocs.org/cl%2Bssl'
+
+	if _ := parse_quickdocs_search('<html></html>', 10) {
+		assert false
+	}
+}

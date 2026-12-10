@@ -28,6 +28,9 @@ pub const net_managers = [
 	NetManager{name: 'jvpm', disabled: false},
 	// gopm: pkg.go.dev 官方 JSON API（/v1/search），限流 45 QPS
 	NetManager{name: 'gopm', disabled: false},
+	// clpm: CLPM/Quicklisp 生态的 quickdocs.org 搜索页。Quicklisp 官方只提供
+	// REPL 内 ql:system-apropos，没有 HTTP 搜索 API；这里解析 __NEXT_DATA__ JSON。
+	NetManager{name: 'clpm', disabled: false},
 	// jspm 曾作为触发点放在中间会拖住后续源；后续修好 handle 清理和硬超时后，
 	// 顺序只作历史记录，不再依赖“必须最后”。
 	NetManager{name: 'jspm', disabled: false},
@@ -221,6 +224,24 @@ struct DockerPage {
 	next  string
 }
 
+struct ClpmProject {
+	name         string
+	description  string
+	dist_version string @[json: 'dist_version']
+}
+
+struct ClpmPageProps {
+	projects []ClpmProject
+}
+
+struct ClpmProps {
+	page_props ClpmPageProps @[json: 'pageProps']
+}
+
+struct ClpmNextData {
+	props ClpmProps
+}
+
 pub fn manager_names() []string {
 	mut out := []string{}
 	for m in net_managers {
@@ -337,6 +358,9 @@ fn search_with(c &Client, manager string, raw_q string, limit int) ![]NetPkg {
 		}
 		'gopm' {
 			return adapter_gopm(c, q, n)
+		}
+		'clpm' {
+			return adapter_clpm(c, q, n)
 		}
 		'jspm' {
 			return adapter_npm_registry(c, 'jspm', q, n)
@@ -690,6 +714,58 @@ fn adapter_gopm(c &Client, q string, limit int) ![]NetPkg {
 	return items
 }
 
+fn adapter_clpm(c &Client, q string, limit int) ![]NetPkg {
+	url := 'https://quickdocs.org/-/search?q=${enc_query(q)}'
+	body := c.fetch(url, 'https://quickdocs.org/', html_accept) or {
+		return error('clpm: $err')
+	}
+	return parse_quickdocs_search(body, limit) or {
+		return error('clpm: 搜索结果解析失败: $err')
+	}
+}
+
+fn extract_next_data(body string) !string {
+	marker := 'id="__NEXT_DATA__"'
+	pos := body.index(marker) or {
+		return error('缺少 __NEXT_DATA__')
+	}
+	rest := body[pos + marker.len..]
+	gt := rest.index('>') or {
+		return error('__NEXT_DATA__ 标签不完整')
+	}
+	start := pos + marker.len + gt + 1
+	tail := body[start..]
+	end := tail.index('</script>') or {
+		return error('__NEXT_DATA__ 脚本未闭合')
+	}
+	raw := tail[..end].trim_space()
+	if raw == '' {
+		return error('__NEXT_DATA__ 内容为空')
+	}
+	return raw
+}
+
+fn parse_quickdocs_search(body string, limit int) ![]NetPkg {
+	raw := extract_next_data(body)!
+	r := cjsonx.decode[ClpmNextData](raw) or {
+		return error('__NEXT_DATA__ 解析失败: $err')
+	}
+	mut items := []NetPkg{}
+	mut seen := map[string]bool{}
+	seen.reserve(seen_prealloc_cap * 4)
+	for p in r.props.page_props.projects {
+		add_item(mut items, seen, NetPkg{
+			manager: 'clpm'
+			name:    p.name
+			version: p.dist_version
+			desc:    p.description
+			url:     'https://quickdocs.org/${enc_path(p.name)}'
+			updated: p.dist_version
+		}, limit)
+	}
+	return items
+}
+
 fn adapter_fdroid(c &Client, q string, limit int) ![]NetPkg {
 	url := 'https://search.f-droid.org/api/search_apps?q=${enc_query(q)}'
 	body := c.fetch(url, 'https://search.f-droid.org/', json_accept) or {
@@ -970,7 +1046,9 @@ fn adapter_conan(c &Client, q string, limit int) ![]NetPkg {
 }
 
 fn adapter_rspm(c &Client, q string, limit int) ![]NetPkg {
-	url := 'https://crates.io/api/v1/crates?q=${enc_query(q)}&per_page=$limit&page=1'
+	// crates.io per_page 上限 100，超过会返回错误
+	per_page := if limit < 100 { limit } else { 100 }
+	url := 'https://crates.io/api/v1/crates?q=${enc_query(q)}&per_page=${per_page}&page=1'
 	body := c.fetch(url, 'https://crates.io/', json_accept) or {
 		return error('rspm: $err')
 	}
