@@ -1,0 +1,159 @@
+module haplug
+
+import net.urllib
+
+// BigoEngine describes one public search endpoint. Only the English main
+// sites are used; country redirects are rejected by the client.
+pub struct BigoEngine {
+pub:
+	id    string
+	label string
+	host  string
+}
+
+// BigoResult is one normalized search result.
+pub struct BigoResult {
+pub:
+	title   string
+	url     string
+	snippet string
+}
+
+// BigoEngineResult is the per-engine outcome shown on the result page.
+pub struct BigoEngineResult {
+pub mut:
+	engine     string
+	label      string
+	results    []BigoResult
+	err        string
+	elapsed_ms i64
+	fallback   bool
+}
+
+pub fn bigo_engine_list() []BigoEngine {
+	return [
+		BigoEngine{
+			id:    'bing'
+			label: 'Bing'
+			host:  'global.bing.com'
+		},
+		BigoEngine{
+			id:    'google'
+			label: 'Google'
+			host:  'www.google.com'
+		},
+		BigoEngine{
+			id:    'yandex'
+			label: 'Yandex'
+			host:  'yandex.com'
+		},
+		BigoEngine{
+			id:    'ddg'
+			label: 'DuckDuckGo'
+			host:  'html.duckduckgo.com'
+		},
+	]
+}
+
+pub fn bigo_engine_ids() []string {
+	mut out := []string{}
+	for e in bigo_engine_list() {
+		out << e.id
+	}
+	return out
+}
+
+pub fn bigo_engine_label(id string) string {
+	for e in bigo_engine_list() {
+		if e.id == id {
+			return e.label
+		}
+	}
+	return id
+}
+
+pub fn bigo_engine_host(id string) string {
+	for e in bigo_engine_list() {
+		if e.id == id {
+			return e.host
+		}
+	}
+	return ''
+}
+
+pub fn bigo_engine_url(id string, q string, rss bool) string {
+	encoded := urllib.query_escape(q)
+	match id {
+		'bing' {
+			if rss {
+				return 'https://global.bing.com/search?format=rss&q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
+			}
+			return 'https://global.bing.com/search?q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
+		}
+		'google' {
+			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&pws=0&gws_rd=cr'
+		}
+		'yandex' {
+			return 'https://yandex.com/search/?text=${encoded}&lang=en&lr=84'
+		}
+		'ddg' {
+			return 'https://html.duckduckgo.com/html/?q=${encoded}&kl=us-en'
+		}
+		else {
+			return ''
+		}
+	}
+}
+
+// bigo_host_allowed is the hard boundary that prevents a country site from
+// being used even if a parser or URL helper is changed later.
+pub fn bigo_host_allowed(id string, host string) bool {
+	h := host.to_lower()
+	match id {
+		'bing' {
+			return h == 'global.bing.com'
+		}
+		'google' {
+			return h == 'www.google.com'
+		}
+		'yandex' {
+			return h == 'yandex.com'
+		}
+		'ddg' {
+			return h == 'html.duckduckgo.com'
+		}
+		else {
+			return false
+		}
+	}
+}
+
+pub fn bigo_normalize_engine(id string) string {
+	v := id.trim_space().to_lower()
+	match v {
+		'bing', 'b' {
+			return 'bing'
+		}
+		'google', 'g' {
+			return 'google'
+		}
+		'yandex', 'y' {
+			return 'yandex'
+		}
+		'ddg', 'duckduckgo', 'd' {
+			return 'ddg'
+		}
+		else {
+			return ''
+		}
+	}
+}
+
+fn bigo_seed_cookies(jar &CookieJar) {
+	// Bing's international preference. global.bing.com is used directly, so
+	// this is a belt-and-suspenders hint rather than a redirect workaround.
+	jar.seed('bing.com', 'ENSEARCH', 'BENVER=1')
+	// Old generic Google consent cookie. If Google still returns a consent
+	// page, the engine reports consent required instead of following it.
+	jar.seed('google.com', 'CONSENT', 'YES+')
+}

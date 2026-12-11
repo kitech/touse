@@ -1,0 +1,111 @@
+body {
+	font-family: sans-serif;
+	margin: 1em;
+	color: #111;
+	background: #fff;
+}
+
+.bigo-wrap {
+	max-width: 60em;
+	margin: 0 auto;
+}
+
+h1 {
+	font-size: 1.6em;
+	margin: 0 0 .2em 0;
+}
+
+.bigo-tagline {
+	color: #555;
+	margin: 0 0 1em 0;
+}
+
+.bigo-form {
+	border: 1px solid #bbb;
+	padding: .8em;
+	margin: 0 0 1.2em 0;
+	background: #f7f7f7;
+}
+
+.bigo-form p {
+	margin: .4em 0;
+}
+
+.bigo-form input[type="text"] {
+	width: 32em;
+	max-width: 100%;
+}
+
+.bigo-form fieldset {
+	border: 1px solid #ccc;
+	margin: .6em 0;
+	padding: .5em .8em;
+}
+
+.bigo-form legend {
+	font-weight: bold;
+}
+
+.bigo-form label {
+	margin-right: 1em;
+	white-space: nowrap;
+}
+
+.bigo-form button {
+	margin-right: .4em;
+}
+
+.bigo-engine {
+	border-top: 1px solid #ccc;
+	margin-top: 1.2em;
+	padding-top: .6em;
+}
+
+.bigo-engine h2 {
+	font-size: 1.15em;
+	margin: 0 0 .4em 0;
+}
+
+.bigo-meta {
+	color: #666;
+	font-size: .85em;
+	font-weight: normal;
+}
+
+.bigo-error {
+	color: #a00;
+	background: #fff2f2;
+	border: 1px solid #e0b0b0;
+	padding: .4em .6em;
+}
+
+.bigo-results {
+	margin: 0;
+	padding-left: 1.4em;
+}
+
+.bigo-results li {
+	margin: 0 0 .9em 0;
+}
+
+.bigo-results a {
+	color: #0645ad;
+}
+
+.bigo-snippet {
+	margin: .15em 0 0 0;
+	color: #333;
+}
+
+.bigo-url {
+	color: #666;
+	font-size: .82em;
+}
+
+.bigo-footer {
+	color: #666;
+	font-size: .82em;
+	margin-top: 2em;
+	border-top: 1px solid #ddd;
+	padding-top: .6em;
+}

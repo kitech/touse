@@ -1,0 +1,422 @@
+module haplug
+
+import sync
+import touse.htmpar
+
+struct BigoHtmlState {
+mut:
+	mu      &sync.Mutex = unsafe { nil }
+	checked bool
+	ok      bool
+}
+
+fn new_bigo_html_state() &BigoHtmlState {
+	return &BigoHtmlState{
+		mu: sync.new_mutex()
+	}
+}
+
+fn (s &BigoHtmlState) available() bool {
+	s.mu.lock()
+	defer {
+		s.mu.unlock()
+	}
+	if !s.checked {
+		s.checked = true
+		if htmpar.gumbo_libok() || htmpar.gumbo_dyn_init('') == 0 {
+			s.ok = true
+		}
+	}
+	return s.ok
+}
+
+fn bigo_block_reason(engine string, body string) string {
+	low := body.to_lower()
+	match engine {
+		'google' {
+			if low.contains('consent.google.com') || low.contains('before you continue')
+				|| low.contains('unusual traffic') || low.contains('/sorry/') {
+				return 'consent or captcha required'
+			}
+		}
+		'yandex' {
+			if low.contains('showcaptcha') || low.contains('captcha')
+				|| low.contains('verification') {
+				return 'captcha required'
+			}
+		}
+		'ddg' {
+			if low.contains('anomaly-modal') || low.contains('anomaly')
+				|| low.contains('robot') || low.contains('captcha') {
+				return 'blocked by anomaly check'
+			}
+		}
+		'bing' {
+			if low.contains('b_captcha') || low.contains('showcaptcha')
+				|| low.contains('verify you are human') {
+				return 'captcha required'
+			}
+		}
+		else {}
+	}
+	return ''
+}
+
+fn bigo_html_has_class(n htmpar.GumboNodeRef, class string) bool {
+	if n.is_nil() {
+		return false
+	}
+	for part in n.attr('class').fields() {
+		if part == class {
+			return true
+		}
+	}
+	return false
+}
+
+fn bigo_html_find_class(n htmpar.GumboNodeRef, class string, mut out []htmpar.GumboNodeRef, depth int) {
+	if depth > 200 || n.is_nil() {
+		return
+	}
+	if bigo_html_has_class(n, class) {
+		out << n
+	}
+	for child in n.children() {
+		bigo_html_find_class(child, class, mut out, depth + 1)
+	}
+}
+
+fn bigo_html_find_tag(n htmpar.GumboNodeRef, tag string, mut out []htmpar.GumboNodeRef, depth int) {
+	if depth > 200 || n.is_nil() {
+		return
+	}
+	if n.tag_name() == tag {
+		out << n
+	}
+	for child in n.children() {
+		bigo_html_find_tag(child, tag, mut out, depth + 1)
+	}
+}
+
+fn bigo_html_first_class(n htmpar.GumboNodeRef, class string) ?htmpar.GumboNodeRef {
+	if n.is_nil() {
+		return none
+	}
+	if bigo_html_has_class(n, class) {
+		return n
+	}
+	for child in n.children() {
+		if found := bigo_html_first_class(child, class) {
+			return found
+		}
+	}
+	return none
+}
+
+fn bigo_html_first_tag(n htmpar.GumboNodeRef, tag string) ?htmpar.GumboNodeRef {
+	if n.is_nil() {
+		return none
+	}
+	if n.tag_name() == tag {
+		return n
+	}
+	for child in n.children() {
+		if found := bigo_html_first_tag(child, tag) {
+			return found
+		}
+	}
+	return none
+}
+
+fn bigo_html_collect_text(n htmpar.GumboNodeRef, mut parts []string, depth int) {
+	if depth > 200 || n.is_nil() {
+		return
+	}
+	t := n.type_id()
+	if t == 2 || t == 5 {
+		parts << n.text()
+	}
+	for child in n.children() {
+		bigo_html_collect_text(child, mut parts, depth + 1)
+	}
+}
+
+fn bigo_html_text(n htmpar.GumboNodeRef) string {
+	mut parts := []string{}
+	bigo_html_collect_text(n, mut parts, 0)
+	return bigo_normalize_space(parts.join(' '))
+}
+
+fn bigo_html_pick_link(block htmpar.GumboNodeRef, preferred htmpar.GumboNodeRef) ?htmpar.GumboNodeRef {
+	if found := bigo_html_first_tag(preferred, 'a') {
+		return found
+	}
+	return bigo_html_first_tag(block, 'a')
+}
+
+fn bigo_html_link_url(a htmpar.GumboNodeRef, base string) string {
+	if a.is_nil() {
+		return ''
+	}
+	return bigo_resolve_url(base, a.attr('href'))
+}
+
+fn bigo_add_result(mut out []BigoResult, mut seen map[string]bool, r BigoResult) {
+	if r.url == '' || r.title == '' {
+		return
+	}
+	if r.url in seen {
+		return
+	}
+	seen[r.url] = true
+	out << r
+}
+
+fn bigo_parse_bing_html(body string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut blocks := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'b_algo', mut blocks, 0)
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	for block in blocks {
+		mut title_node := block
+		if n := bigo_html_first_tag(block, 'h2') {
+			title_node = n
+		}
+		a := bigo_html_pick_link(block, title_node) or { continue }
+		url := bigo_html_link_url(a, 'https://global.bing.com/')
+		if url == '' || bigo_url_host(url) == 'global.bing.com' {
+			continue
+		}
+		title := bigo_html_text(title_node)
+		if title == '' {
+			continue
+		}
+		mut snippet := ''
+		if p := bigo_html_first_tag(block, 'p') {
+			snippet = bigo_trim_snippet(bigo_html_text(p), title)
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title:   title
+			url:     url
+			snippet: snippet
+		})
+	}
+	return out
+}
+
+fn bigo_parse_google_html(body string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut blocks := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'g', mut blocks, 0)
+	bigo_html_find_class(root, 'MjjYud', mut blocks, 0)
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	for block in blocks {
+		mut title_node := block
+		if h := bigo_html_first_tag(block, 'h3') {
+			title_node = h
+		}
+		a := bigo_html_pick_link(block, title_node) or { continue }
+		url := bigo_html_link_url(a, 'https://www.google.com/')
+		if url == '' || bigo_url_host(url) == 'www.google.com' {
+			continue
+		}
+		title := bigo_html_text(title_node)
+		if title == '' {
+			title = bigo_html_text(a)
+		}
+		if title == '' {
+			continue
+		}
+		mut snippet := ''
+		if s := bigo_html_first_class(block, 'VwiC3b') {
+			snippet = bigo_html_text(s)
+		} else if s2 := bigo_html_first_class(block, 'IsZvec') {
+			snippet = bigo_html_text(s2)
+		} else if s3 := bigo_html_first_class(block, 'lEBKkf') {
+			snippet = bigo_html_text(s3)
+		} else {
+			snippet = bigo_trim_snippet(bigo_html_text(block), title)
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title:   title
+			url:     url
+			snippet: snippet
+		})
+	}
+	return out
+}
+
+fn bigo_parse_yandex_html(body string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut blocks := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'serp-item', mut blocks, 0)
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	for block in blocks {
+		if bigo_html_has_class(block, 'Ads') || bigo_html_has_class(block, 'Advertisement') {
+			continue
+		}
+		mut title_node := block
+		if n := bigo_html_first_class(block, 'OrganicTitle-Link') {
+			title_node = n
+		} else if n2 := bigo_html_first_class(block, 'Link') {
+			title_node = n2
+		}
+		a := bigo_html_pick_link(block, title_node) or { continue }
+		url := bigo_html_link_url(a, 'https://yandex.com/')
+		if url == '' || bigo_url_host(url) == 'yandex.com' {
+			continue
+		}
+		title := bigo_html_text(title_node)
+		if title == '' {
+			title = bigo_html_text(a)
+		}
+		if title == '' {
+			continue
+		}
+		mut snippet := ''
+		if s := bigo_html_first_class(block, 'OrganicText') {
+			snippet = bigo_html_text(s)
+		} else if s2 := bigo_html_first_class(block, 'TextContainer') {
+			snippet = bigo_html_text(s2)
+		} else {
+			snippet = bigo_trim_snippet(bigo_html_text(block), title)
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title:   title
+			url:     url
+			snippet: snippet
+		})
+	}
+	return out
+}
+
+fn bigo_parse_ddg_html(body string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut blocks := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'result', mut blocks, 0)
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	for block in blocks {
+		if bigo_html_has_class(block, 'result--ad') {
+			continue
+		}
+		title_node := bigo_html_first_class(block, 'result__a') or { continue }
+		url := bigo_html_link_url(title_node, 'https://html.duckduckgo.com/')
+		if url == '' || bigo_url_host(url) == 'html.duckduckgo.com'
+			|| bigo_url_host(url) == 'duckduckgo.com' {
+			continue
+		}
+		title := bigo_html_text(title_node)
+		if title == '' {
+			continue
+		}
+		mut snippet := ''
+		if s := bigo_html_first_class(block, 'result__snippet') {
+			snippet = bigo_html_text(s)
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title:   title
+			url:     url
+			snippet: snippet
+		})
+	}
+	return out
+}
+
+fn bigo_generic_results(body string, engine string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut links := []htmpar.GumboNodeRef{}
+	bigo_html_find_tag(root, 'a', mut links, 0)
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	base := 'https://${bigo_engine_host(engine)}/'
+	engine_host := bigo_engine_host(engine)
+	skip := ['login', 'sign in', 'sign up', 'settings', 'privacy', 'terms', 'about',
+		'help', 'advertise', 'images', 'videos', 'maps', 'news', 'shopping']
+	for a in links {
+		url := bigo_html_link_url(a, base)
+		if url == '' {
+			continue
+		}
+		host := bigo_url_host(url)
+		if host == engine_host || host == 'duckduckgo.com' || host.ends_with('.duckduckgo.com') {
+			continue
+		}
+		title := bigo_html_text(a)
+		if title.len < 8 || title.len > 200 {
+			continue
+		}
+		low := title.to_lower()
+		mut nav := false
+		for word in skip {
+			if low == word || low.starts_with(word + ' ') {
+				nav = true
+				break
+			}
+		}
+		if nav {
+			continue
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title: title
+			url:   url
+		})
+		if out.len >= 10 {
+			break
+		}
+	}
+	return out
+}

@@ -3,6 +3,7 @@
 import os
 import time
 import touse.http.haddy
+import touse.http.haplug
 
 const usage = 'haddy - Caddy-inspired multi-site HTTP launcher
 
@@ -15,10 +16,13 @@ Arguments:
 Options:
   -c, --config <path>    Config file to load
   -l, --listen <addr>    Override the first site listen address (host:port)
-  -a, --admin <on|off>   Enable/disable the /adm admin API
+      --noadm            Disable the /adm admin API (default: enabled)
   -t, --token <token>    Admin API token (Bearer or X-Admin-Token)
   -r, --root <dir>       Serve <dir> with the static file server at /
       --fm <dir>         Serve <dir> with the file manager at /fm
+      --nobigo           Disable the /bigo search page (default: enabled)
+      --proxy <url>      Proxy for /bigo upstream requests; "off" disables
+                         curl proxy environment variables
   -h, --help             Show this help
 
 Values may be given as "--config path", "--config=path", "-c path" or "-c=path".
@@ -31,10 +35,12 @@ struct CliOptions {
 mut:
 	config_path string
 	listen      string
-	admin       string
+	noadm       bool
 	token       string
 	root        string
 	fm          string
+	nobigo      bool
+	proxy       string
 }
 
 fn main() {
@@ -52,7 +58,7 @@ fn main() {
 	mut cfg := if config_path != '' {
 		haddy.load_config(config_path) or { fail('${config_path}: ${err}') }
 	} else {
-		default_config(opts.listen, opts.admin, opts.token, opts.root, opts.fm)
+		default_config(opts.listen, opts.token, opts.root, opts.fm)
 	}
 
 	if opts.listen != '' {
@@ -61,8 +67,8 @@ fn main() {
 		}
 		cfg.sites[0].listen = opts.listen
 	}
-	if opts.admin != '' {
-		cfg.admin.enabled = opts.admin.to_lower() != 'off'
+	if opts.noadm {
+		cfg.admin.enabled = false
 	}
 	if opts.token != '' {
 		cfg.admin.token = opts.token
@@ -70,6 +76,17 @@ fn main() {
 
 	cfg.prepare() or { fail(err.msg()) }
 	mut launcher := haddy.new_launcher(cfg, config_path)
+	if opts.nobigo {
+		launcher.bigo_enabled = false
+	}
+	if opts.proxy != '' {
+		if opts.proxy.to_lower() == 'off' {
+			launcher.bigo_proxy_disabled = true
+		} else {
+			haplug.validate_proxy(opts.proxy) or { fail(err.msg()) }
+			launcher.bigo_proxy = opts.proxy
+		}
+	}
 	launcher.start() or { fail(err.msg()) }
 	for key in launcher.listens() {
 		port := launcher.port(key) or { 0 }
@@ -77,6 +94,14 @@ fn main() {
 		if cfg.admin.enabled {
 			host := key.all_before_last(':')
 			println('haddy: admin http://${host}:${port}/adm')
+		}
+	}
+	if launcher.bigo_enabled {
+		proxy := haplug.effective_proxy(launcher.bigo_proxy, launcher.bigo_proxy_disabled)
+		if proxy == '' {
+			println('haddy: bigo direct (no proxy)')
+		} else {
+			println('haddy: bigo proxy ${haplug.mask_proxy(proxy)}')
 		}
 	}
 	println('haddy: ready (Ctrl+C to stop)')
@@ -124,8 +149,20 @@ fn parse_args(args []string) !CliOptions {
 			println(usage)
 			exit(0)
 		}
-		if name !in ['-c', '--config', '-l', '--listen', '-a', '--admin', '-t', '--token', '-r',
-			'--root', '--fm'] {
+		if name == '--noadm' || name == '--nobigo' {
+			if has_value {
+				return error('option "${name}" does not take a value')
+			}
+			if name == '--noadm' {
+				opts.noadm = true
+			} else {
+				opts.nobigo = true
+			}
+			i++
+			continue
+		}
+		if name !in ['-c', '--config', '-l', '--listen', '-t', '--token', '-r',
+			'--root', '--fm', '--proxy'] {
 			return error('unknown option "${name}" (try --help)')
 		}
 		mut value := inline_value
@@ -146,9 +183,6 @@ fn parse_args(args []string) !CliOptions {
 			'-l', '--listen' {
 				opts.listen = value
 			}
-			'-a', '--admin' {
-				opts.admin = value
-			}
 			'-t', '--token' {
 				opts.token = value
 			}
@@ -157,6 +191,9 @@ fn parse_args(args []string) !CliOptions {
 			}
 			'--fm' {
 				opts.fm = value
+			}
+			'--proxy' {
+				opts.proxy = value
 			}
 			else {}
 		}
@@ -189,7 +226,7 @@ fn split_option(arg string) (string, string, bool) {
 	return arg, '', false
 }
 
-fn default_config(listen string, admin string, token string, root string, fm string) haddy.Config {
+fn default_config(listen string, token string, root string, fm string) haddy.Config {
 	addr := if listen != '' { listen } else { '127.0.0.1:8080' }
 	mut routes := []haddy.Route{}
 	// The file manager is registered first so /fm/ is not swallowed by the
@@ -234,9 +271,6 @@ fn default_config(listen string, admin string, token string, root string, fm str
 				routes: routes
 			},
 		]
-	}
-	if admin != '' {
-		cfg.admin.enabled = admin.to_lower() != 'off'
 	}
 	if token != '' {
 		cfg.admin.token = token

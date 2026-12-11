@@ -3,6 +3,7 @@ module haddy
 import sync
 import time
 import touse.http
+import touse.http.haplug
 
 struct RouteEntry {
 	site_hosts []string
@@ -30,8 +31,11 @@ mut:
 // under /adm on each listener, so it has no separate server or port.
 pub struct Launcher {
 pub mut:
-	config      Config
-	config_path string
+	config              Config
+	config_path         string
+	bigo_enabled        bool = true
+	bigo_proxy          string
+	bigo_proxy_disabled bool
 mut:
 	listeners map[string]&ListenerState
 	stats     &Stats             = unsafe { nil }
@@ -42,12 +46,13 @@ mut:
 // new_launcher creates a stopped launcher for cfg.
 pub fn new_launcher(cfg Config, config_path string) &Launcher {
 	return &Launcher{
-		config:      cfg
-		config_path: config_path
-		listeners:   map[string]&ListenerState{}
-		stats:       new_stats()
-		mu:          sync.new_mutex()
-		apply_mu:    sync.new_mutex()
+		config:       cfg
+		config_path:  config_path
+		bigo_enabled: true
+		listeners:    map[string]&ListenerState{}
+		stats:        new_stats()
+		mu:           sync.new_mutex()
+		apply_mu:     sync.new_mutex()
 	}
 }
 
@@ -170,7 +175,17 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 		port:              port
 		accept_timeout_ms: 20
 	})
-	server.mount('/', l.stats_handler(listen, l.admin_handler(store.handler())))
+	inner := l.admin_handler(store.handler())
+	handler := if l.bigo_enabled {
+		l.stats_handler(listen, haplug.handler(haplug.BigoOptions{
+			proxy:           l.bigo_proxy
+			proxy_disabled:  l.bigo_proxy_disabled
+			timeout_seconds: 10
+		}, inner))
+	} else {
+		l.stats_handler(listen, inner)
+	}
+	server.mount('/', handler)
 	server.listen()!
 	bound := server.bound_port()!
 	mut state := &ListenerState{
