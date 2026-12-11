@@ -137,6 +137,7 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 		'google' { bigo_search_google(client, jar, q) }
 		'yandex' { bigo_search_yandex(client, jar, q) }
 		'ddg' { bigo_search_ddg(client, jar, q) }
+		'brave' { bigo_search_brave(client, jar, q) }
 		else {
 			BigoEngineResult{
 				engine: engine
@@ -149,46 +150,100 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 	ch <- r
 }
 
+fn bigo_fetch_bing(client &BigoClient, jar &CookieJar, q string, rss bool) (BigoFetch, string) {
+	return bigo_fetch_bing_ua(client, jar, q, rss, bigo_user_agent)
+}
+
+fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua string) (BigoFetch, string) {
+	mut last_err := ''
+	for url in bigo_bing_urls(q, rss) {
+		if !bigo_host_allowed('bing', bigo_url_host(url)) {
+			last_err = 'host not allowed: ${bigo_url_host(url)}'
+			continue
+		}
+		mut f := BigoFetch{}
+		mut ferr := ''
+		f = client.fetch_ua(url, jar, ua) or {
+			ferr = err.msg()
+			BigoFetch{}
+		}
+		if ferr != '' {
+			last_err = ferr
+			continue
+		}
+		if f.status == 200 {
+			return f, ''
+		}
+		last_err = 'http ${f.status}'
+	}
+	return BigoFetch{}, last_err
+}
+
+fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string) ([]BigoResult, BigoFetch, string) {
+	html, html_ferr := bigo_fetch_bing_ua(client, jar, q, false, ua)
+	if html_ferr != '' {
+		return []BigoResult{}, html, 'html: ${html_ferr}'
+	}
+	if html.status == 202 {
+		return []BigoResult{}, html, 'html: challenge required (202)'
+	}
+	reason := bigo_block_reason('bing', html.body)
+	if reason != '' {
+		return []BigoResult{}, html, 'html: ${reason}'
+	}
+	if bigo_bing_challenge(html.body) {
+		return []BigoResult{}, html, 'html: bing challenge required'
+	}
+	results := bigo_parse_bing_html(html.body, client.html) or { []BigoResult{} }
+	if results.len > 0 {
+		return results, html, ''
+	}
+	if bigo_bing_no_results(html.body) {
+		return []BigoResult{}, html, 'html: no results'
+	}
+	return []BigoResult{}, html, 'html: no result container'
+}
+
 fn bigo_search_bing(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
 	mut r := BigoEngineResult{
 		engine: 'bing'
 		label:  'Bing'
 	}
-	mut rss_err := ''
-	rss := client.fetch(bigo_engine_url('bing', q, true), jar) or {
-		rss_err = 'rss: ${err.msg()}'
-		BigoFetch{}
-	}
+	rss, rss_ferr := bigo_fetch_bing(client, jar, q, true)
+	r.bytes += rss.bytes
+	mut rss_err := if rss_ferr != '' { 'rss: ${rss_ferr}' } else { '' }
 	if rss_err == '' {
-		results := bigo_parse_bing_rss(rss.body) or {
-			rss_err = 'rss: ${err.msg()}'
-			[]BigoResult{}
+		if !bigo_looks_like_xml(rss.body) {
+			rss_err = 'rss: non-xml response'
+		} else {
+			results := bigo_parse_bing_rss(rss.body) or {
+				rss_err = 'rss: ${err.msg()}'
+				[]BigoResult{}
+			}
+			if results.len > 0 {
+				r.results = results
+				return r
+			}
+			if rss_err == '' {
+				rss_err = 'rss: no results'
+			}
 		}
-		if results.len > 0 {
-			r.results = results
-			return r
-		}
-		rss_err = 'rss: no results'
 	}
-	html := client.fetch(bigo_engine_url('bing', q, false), jar) or {
-		r.err = '${rss_err}; html: ${err.msg()}'
+	results, html, html_err := bigo_bing_try_html(client, jar, q, bigo_user_agent)
+	r.bytes += html.bytes
+	if results.len > 0 {
+		r.results = results
+		r.fallback = true
 		return r
 	}
-	reason := bigo_block_reason('bing', html.body)
-	if reason != '' {
-		r.err = '${rss_err}; html: ${reason}'
+	results_ns, html_ns, html_ns_err := bigo_bing_try_html(client, jar, q, bigo_bing_netsurf_user_agent)
+	r.bytes += html_ns.bytes
+	if results_ns.len > 0 {
+		r.results = results_ns
+		r.fallback = true
 		return r
 	}
-	mut results := bigo_parse_bing_html(html.body, client.html) or { []BigoResult{} }
-	if results.len == 0 {
-		results = bigo_generic_results(html.body, 'bing', client.html) or { []BigoResult{} }
-	}
-	if results.len == 0 {
-		r.err = '${rss_err}; html: no results'
-		return r
-	}
-	r.results = results
-	r.fallback = true
+	r.err = '${rss_err}; ${html_err}; netsurf: ${html_ns_err}'
 	return r
 }
 
@@ -201,15 +256,21 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 		r.err = err.msg()
 		return r
 	}
+	r.bytes = f.bytes
+	if f.status == 202 {
+		r.err = 'challenge required (202)'
+		return r
+	}
 	reason := bigo_block_reason('google', f.body)
 	if reason != '' {
 		r.err = reason
 		return r
 	}
-	mut results := bigo_parse_google_html(f.body, client.html) or { []BigoResult{} }
-	if results.len == 0 {
-		results = bigo_generic_results(f.body, 'google', client.html) or { []BigoResult{} }
+	if !bigo_google_has_container(f.body) {
+		r.err = 'google returned no result container'
+		return r
 	}
+	results := bigo_parse_google_html(f.body, client.html) or { []BigoResult{} }
 	if results.len == 0 {
 		r.err = 'no results'
 		return r
@@ -227,17 +288,19 @@ fn bigo_search_yandex(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 		r.err = err.msg()
 		return r
 	}
+	r.bytes = f.bytes
+	if f.status == 202 {
+		r.err = 'challenge required (202)'
+		return r
+	}
 	reason := bigo_block_reason('yandex', f.body)
 	if reason != '' {
 		r.err = reason
 		return r
 	}
-	mut results := bigo_parse_yandex_html(f.body, client.html) or { []BigoResult{} }
+	results := bigo_parse_yandex_html(f.body, client.html) or { []BigoResult{} }
 	if results.len == 0 {
-		results = bigo_generic_results(f.body, 'yandex', client.html) or { []BigoResult{} }
-	}
-	if results.len == 0 {
-		r.err = 'no results'
+		r.err = 'no result container'
 		return r
 	}
 	r.results = results
@@ -253,17 +316,42 @@ fn bigo_search_ddg(client &BigoClient, jar &CookieJar, q string) BigoEngineResul
 		r.err = err.msg()
 		return r
 	}
+	r.bytes = f.bytes
+	if f.status == 202 {
+		r.err = 'blocked by anomaly check'
+		return r
+	}
 	reason := bigo_block_reason('ddg', f.body)
 	if reason != '' {
 		r.err = reason
 		return r
 	}
-	mut results := bigo_parse_ddg_html(f.body, client.html) or { []BigoResult{} }
+	results := bigo_parse_ddg_html(f.body, client.html) or { []BigoResult{} }
 	if results.len == 0 {
-		results = bigo_generic_results(f.body, 'ddg', client.html) or { []BigoResult{} }
+		r.err = 'no result container'
+		return r
 	}
+	r.results = results
+	return r
+}
+
+fn bigo_search_brave(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+	mut r := BigoEngineResult{
+		engine: 'brave'
+		label:  'Brave'
+	}
+	f := client.fetch(bigo_engine_url('brave', q, false), jar) or {
+		r.err = err.msg()
+		return r
+	}
+	r.bytes = f.bytes
+	if f.status == 202 {
+		r.err = 'challenge required (202)'
+		return r
+	}
+	results := bigo_parse_brave_html(f.body, client.html) or { []BigoResult{} }
 	if results.len == 0 {
-		r.err = 'no results'
+		r.err = 'no result container'
 		return r
 	}
 	r.results = results

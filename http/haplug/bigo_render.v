@@ -24,6 +24,7 @@ fn bigo_render_page(query BigoQuery, results []BigoEngineResult, message string)
 	}
 	content += bigo_render_form(query)
 	if results.len > 0 {
+		content += bigo_render_summary(results)
 		content += bigo_render_results(results)
 	}
 	content += '<p class="bigo-footer">Results are fetched from public search pages. '
@@ -55,16 +56,38 @@ fn bigo_render_form(q BigoQuery) string {
 	return out
 }
 
+fn bigo_format_bytes(n int) string {
+	if n < 1024 {
+		return '${n} B'
+	}
+	if n < 1024 * 1024 {
+		return '${f64(n) / 1024.0:.1f} KB'
+	}
+	return '${f64(n) / (1024.0 * 1024.0):.1f} MB'
+}
+
+fn bigo_render_summary(results []BigoEngineResult) string {
+	mut total_bytes := 0
+	mut slowest := i64(0)
+	for r in results {
+		total_bytes += r.bytes
+		if r.elapsed_ms > slowest {
+			slowest = r.elapsed_ms
+		}
+	}
+	return '<p class="bigo-meta">Backend: ${results.len} engines, slowest ${slowest} ms, ${bigo_format_bytes(total_bytes)} downloaded.</p>'
+}
+
 fn bigo_render_results(results []BigoEngineResult) string {
 	mut out := ''
 	for r in results {
 		out += '<div class="bigo-engine">'
 		out += '<h2>${bigo_html_escape(r.label)}'
 		if r.err != '' {
-			out += ' <span class="bigo-meta">error</span>'
+			out += ' <span class="bigo-meta">error, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}</span>'
 		} else {
 			fallback := if r.fallback { ', HTML fallback' } else { '' }
-			out += ' <span class="bigo-meta">${r.results.len} results, ${r.elapsed_ms} ms${fallback}</span>'
+			out += ' <span class="bigo-meta">${r.results.len} results, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}${fallback}</span>'
 		}
 		out += '</h2>'
 		if r.err != '' {
@@ -78,7 +101,8 @@ fn bigo_render_results(results []BigoEngineResult) string {
 				if item.snippet != '' {
 					out += '<p class="bigo-snippet">${bigo_html_escape(item.snippet)}</p>'
 				}
-				out += '<div class="bigo-url">${bigo_html_escape(bigo_url_host(item.url))}</div></li>'
+				display_url := if item.source != '' { item.source } else { bigo_url_host(item.url) }
+				out += '<div class="bigo-url">${bigo_html_escape(display_url)}</div></li>'
 			}
 			out += '</ol>'
 		}

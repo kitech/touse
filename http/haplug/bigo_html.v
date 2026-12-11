@@ -34,6 +34,9 @@ fn bigo_block_reason(engine string, body string) string {
 	low := body.to_lower()
 	match engine {
 		'google' {
+			if low.contains('httpservice/retry/enablejs') || low.contains('enablejs') {
+				return 'google requires JavaScript'
+			}
 			if low.contains('consent.google.com') || low.contains('before you continue')
 				|| low.contains('unusual traffic') || low.contains('/sorry/') {
 				return 'consent or captcha required'
@@ -62,6 +65,25 @@ fn bigo_block_reason(engine string, body string) string {
 	return ''
 }
 
+fn bigo_bing_no_results(body string) bool {
+	low := body.to_lower()
+	if low.contains('class="b_algo"') {
+		return false
+	}
+	return low.contains('there are no results') || low.contains('class="b_no"')
+}
+
+fn bigo_bing_challenge(body string) bool {
+	low := body.to_lower()
+	return low.contains('challenge/verify') || low.contains('verifyendpoint')
+		|| low.contains('captchasuccesspostmessage')
+}
+
+fn bigo_google_has_container(body string) bool {
+	low := body.to_lower()
+	return low.contains('id="rso"') || low.contains('id="search"')
+}
+
 fn bigo_html_has_class(n htmpar.GumboNodeRef, class string) bool {
 	if n.is_nil() {
 		return false
@@ -72,6 +94,18 @@ fn bigo_html_has_class(n htmpar.GumboNodeRef, class string) bool {
 		}
 	}
 	return false
+}
+
+fn bigo_html_find_id(n htmpar.GumboNodeRef, id string, mut out []htmpar.GumboNodeRef, depth int) {
+	if depth > 200 || n.is_nil() {
+		return
+	}
+	if n.attr('id') == id {
+		out << n
+	}
+	for child in n.children() {
+		bigo_html_find_id(child, id, mut out, depth + 1)
+	}
 }
 
 fn bigo_html_find_class(n htmpar.GumboNodeRef, class string, mut out []htmpar.GumboNodeRef, depth int) {
@@ -172,6 +206,38 @@ fn bigo_add_result(mut out []BigoResult, mut seen map[string]bool, r BigoResult)
 	out << r
 }
 
+fn bigo_parse_bing_block(block htmpar.GumboNodeRef, mut out []BigoResult, mut seen map[string]bool) {
+	mut title_node := block
+	if n := bigo_html_first_tag(block, 'h2') {
+		title_node = n
+	}
+	a := bigo_html_pick_link(block, title_node) or { return }
+	url := bigo_html_link_url(a, 'https://www.bing.com/')
+	if url == '' {
+		return
+	}
+	title := bigo_html_text(title_node)
+	if title == '' {
+		return
+	}
+	mut snippet := ''
+	if p := bigo_html_first_tag(block, 'p') {
+		snippet = bigo_trim_snippet(bigo_html_text(p), title)
+	}
+	mut source := ''
+	if c := bigo_html_first_tag(block, 'cite') {
+		source = bigo_html_text(c)
+	} else if c2 := bigo_html_first_class(block, 'b_attribution') {
+		source = bigo_html_text(c2)
+	}
+	bigo_add_result(mut out, mut seen, BigoResult{
+		title:   title
+		url:     url
+		snippet: snippet
+		source:  source
+	})
+}
+
 fn bigo_parse_bing_html(body string, state &BigoHtmlState) ![]BigoResult {
 	if !state.available() {
 		return error('html parser unavailable')
@@ -189,28 +255,24 @@ fn bigo_parse_bing_html(body string, state &BigoHtmlState) ![]BigoResult {
 	mut out := []BigoResult{}
 	mut seen := map[string]bool{}
 	for block in blocks {
-		mut title_node := block
-		if n := bigo_html_first_tag(block, 'h2') {
-			title_node = n
+		bigo_parse_bing_block(block, mut out, mut seen)
+	}
+	if out.len > 0 {
+		return out
+	}
+
+	// Fallback for Bing class renames: parse h2/a structure inside #b_results.
+	mut containers := []htmpar.GumboNodeRef{}
+	bigo_html_find_id(root, 'b_results', mut containers, 0)
+	for container in containers {
+		mut items := []htmpar.GumboNodeRef{}
+		bigo_html_find_tag(container, 'li', mut items, 0)
+		for item in items {
+			if bigo_html_has_class(item, 'b_no') || bigo_html_has_class(item, 'b_ad') {
+				continue
+			}
+			bigo_parse_bing_block(item, mut out, mut seen)
 		}
-		a := bigo_html_pick_link(block, title_node) or { continue }
-		url := bigo_html_link_url(a, 'https://global.bing.com/')
-		if url == '' || bigo_url_host(url) == 'global.bing.com' {
-			continue
-		}
-		title := bigo_html_text(title_node)
-		if title == '' {
-			continue
-		}
-		mut snippet := ''
-		if p := bigo_html_first_tag(block, 'p') {
-			snippet = bigo_trim_snippet(bigo_html_text(p), title)
-		}
-		bigo_add_result(mut out, mut seen, BigoResult{
-			title:   title
-			url:     url
-			snippet: snippet
-		})
 	}
 	return out
 }
@@ -366,7 +428,7 @@ fn bigo_parse_ddg_html(body string, state &BigoHtmlState) ![]BigoResult {
 	return out
 }
 
-fn bigo_generic_results(body string, engine string, state &BigoHtmlState) ![]BigoResult {
+fn bigo_parse_brave_html(body string, state &BigoHtmlState) ![]BigoResult {
 	if !state.available() {
 		return error('html parser unavailable')
 	}
@@ -378,45 +440,40 @@ fn bigo_generic_results(body string, engine string, state &BigoHtmlState) ![]Big
 	if root.is_nil() {
 		return error('html root missing')
 	}
-	mut links := []htmpar.GumboNodeRef{}
-	bigo_html_find_tag(root, 'a', mut links, 0)
+	mut blocks := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'snippet', mut blocks, 0)
 	mut out := []BigoResult{}
 	mut seen := map[string]bool{}
-	base := 'https://${bigo_engine_host(engine)}/'
-	engine_host := bigo_engine_host(engine)
-	skip := ['login', 'sign in', 'sign up', 'settings', 'privacy', 'terms', 'about',
-		'help', 'advertise', 'images', 'videos', 'maps', 'news', 'shopping']
-	for a in links {
-		url := bigo_html_link_url(a, base)
+	for block in blocks {
+		if block.attr('data-type') != 'web' {
+			continue
+		}
+		a := bigo_html_first_tag(block, 'a') or { continue }
+		url := bigo_resolve_url('https://search.brave.com/', a.attr('href'))
 		if url == '' {
 			continue
 		}
-		host := bigo_url_host(url)
-		if host == engine_host || host == 'duckduckgo.com' || host.ends_with('.duckduckgo.com') {
+		title_node := bigo_html_first_class(block, 'search-snippet-title') or { continue }
+		title := bigo_html_text(title_node)
+		if title == '' {
 			continue
 		}
-		title := bigo_html_text(a)
-		if title.len < 8 || title.len > 200 {
-			continue
+		mut snippet := ''
+		if s := bigo_html_first_class(block, 'generic-snippet') {
+			snippet = bigo_html_text(s)
+		} else if s2 := bigo_html_first_class(block, 'content') {
+			snippet = bigo_html_text(s2)
 		}
-		low := title.to_lower()
-		mut nav := false
-		for word in skip {
-			if low == word || low.starts_with(word + ' ') {
-				nav = true
-				break
-			}
-		}
-		if nav {
-			continue
+		mut source := ''
+		if s := bigo_html_first_class(block, 'snippet-url') {
+			source = bigo_html_text(s)
 		}
 		bigo_add_result(mut out, mut seen, BigoResult{
-			title: title
-			url:   url
+			title:   title
+			url:     url
+			snippet: snippet
+			source:  source
 		})
-		if out.len >= 10 {
-			break
-		}
 	}
 	return out
 }

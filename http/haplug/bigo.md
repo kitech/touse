@@ -1,0 +1,269 @@
+# bigo
+
+`bigo` is a keyless search aggregator served by haddy under `/bigo/`. It
+fetches public search result pages, normalizes the results server-side, and
+renders plain HTML. There is no API key, no account, and no persistent cookie.
+
+## Routes
+
+| Route | Purpose |
+|---|---|
+| `/bigo` | Search form |
+| `/bigo/` | Search form |
+| `/bigo/search` | Execute a search |
+| `/bigo/static/bigo.css` | Embedded stylesheet |
+| `/bigo/static/bigo.js` | Optional checkbox helper |
+
+The form uses GET:
+
+```text
+q             search text
+engine        bing, google, yandex, ddg (repeatable)
+mode          selected or all
+```
+
+`/bigo` is public. It is not protected by the admin token. Requests are counted
+by the normal `/adm/status` statistics because the wrapper chain is:
+
+```text
+stats -> bigo -> admin -> store
+```
+
+Each engine heading shows its backend elapsed time and downloaded bytes, even
+when the engine returns an error. A summary line shows the slowest engine time
+and total downloaded bytes.
+
+## CLI
+
+```text
+--nobigo          disable /bigo (default: enabled)
+--proxy <url>     proxy for outbound search requests
+--proxy off       ignore curl proxy environment variables
+--noadm           disable /adm (default: enabled)
+```
+
+`--proxy` only affects bigo outbound requests. It does not change static
+files, `/fm`, or `/adm`.
+
+Environment variables are honored when `--proxy` is not set:
+
+```text
+https_proxy
+HTTPS_PROXY
+all_proxy
+ALL_PROXY
+no_proxy / NO_PROXY
+```
+
+`http_proxy` is only used for http:// URLs by libcurl, so it is not the primary
+setting for these HTTPS search endpoints.
+
+## Engine policy
+
+Only English main-site endpoints are used. Country redirects are rejected.
+
+| Engine | Endpoint |
+|---|---|
+| Bing | `https://www2.bing.com/search` |
+| Google | `https://www.google.com/search` |
+| Yandex | `https://yandex.com/search/` |
+| DuckDuckGo | `https://html.duckduckgo.com/html/` |
+| Brave | `https://search.brave.com/search` |
+
+### Bing
+
+Primary path is RSS:
+
+```text
+https://www2.bing.com/search?format=rss&q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US
+```
+
+Fallback host:
+
+```text
+https://www.bing.com/search?...
+```
+
+HTML fallback:
+
+```text
+https://www2.bing.com/search?q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE
+```
+
+Bing seed cookies are not set. In testing, `ENSEARCH=BENVER=1` caused Bing to
+serve a no-results template through the proxy.
+
+RSS results are returned immediately. HTML is only tried when RSS fails or
+returns zero items. Bing needs `form=QBRE` to return its normal result page;
+without it Bing may serve a no-results template. A Bing HTML page containing
+`There are no results` or `class="b_no"` is reported as `no results`, but only
+when no `class="b_algo"` result block is present.
+
+If `li.b_algo` is missing but `#b_results` contains `li > h2 > a` blocks, bigo
+uses that structural fallback to handle Bing class renames. Challenge markers
+such as `challenge/verify`, `verifyEndpoint`, and `captchaSuccessPostMessage`
+are reported as `bing challenge required`.
+
+Bing result links may be `https://www.bing.com/ck/a?...` redirects. The parser
+keeps those links and shows the `cite` text as the source label.
+
+If the first Bing HTML attempt returns zero results, bigo retries once with the
+NetSurf user agent:
+
+```text
+Mozilla/5.0 (Arch Linux; X11; Linux) NetSurf/3.11
+```
+
+This matches the browser that was verified against the same proxy exit.
+
+### Google
+
+```text
+https://www.google.com/search?q=<q>&hl=en&gl=us&pws=0&gws_rd=cr
+```
+
+Seed cookie:
+
+```text
+CONSENT=YES+
+```
+
+Google may return an `enablejs` challenge. That is reported as:
+
+```text
+google requires JavaScript
+```
+
+No full-page link scan is performed. A page without `id="rso"` or
+`id="search"` is reported as:
+
+```text
+google returned no result container
+```
+
+### Yandex
+
+```text
+https://yandex.com/search/?text=<q>&lang=en&lr=84
+```
+
+reCAPTCHA / `showcaptchafast` is reported as-is:
+
+```text
+captcha required
+```
+
+No attempt is made to solve or replay a challenge.
+
+### DuckDuckGo
+
+```text
+https://html.duckduckgo.com/html/?q=<q>&kl=us-en
+```
+
+Selectors:
+
+```text
+div.result.results_links
+a.result__a
+a.result__snippet
+```
+
+`202` or an `anomaly` page is reported as:
+
+```text
+blocked by anomaly check
+```
+
+The lite endpoint is not used because it commonly returns the same anomaly
+page.
+
+### Brave
+
+```text
+https://search.brave.com/search?q=<q>&source=web
+```
+
+Selectors:
+
+```text
+div.snippet[data-type="web"]
+div.title.search-snippet-title
+div.generic-snippet
+div.content
+cite.snippet-url
+a[href="/go/v1/..."]
+```
+
+Brave result links are kept as Brave's `/go/v1/...` redirect URLs under
+`search.brave.com`. bigo does not follow them server-side; clicking a result
+lets Brave redirect to the target. The `cite.snippet-url` text is shown as the
+source label.
+
+## Redirect policy
+
+bigo does not follow redirects:
+
+```text
+301 / 302 / 303 / 307 / 308  ->  redirect blocked
+```
+
+The location is included in the error for diagnosis. This prevents a request
+from silently moving to `cn.bing.com`, `google.com.hk`, `yandex.ru`, or another
+country site.
+
+## HTTP status policy
+
+| Status | Result |
+|---|---|
+| 200 | parse |
+| 202 | engine-specific challenge |
+| 301/302/303/307/308 | redirect blocked |
+| 403/429 | rate limited |
+| other | http N |
+
+## Parsing rules
+
+- HTML is parsed with `touse.htmpar` (Gumbo).
+- Bing RSS is parsed with `touse.xml`.
+- Results are normalized to title, URL, snippet.
+- Tracking parameters and fragments are removed.
+- Google `/url?q=` and DuckDuckGo `uddg=` links are decoded.
+- Duplicate URLs are removed within each engine.
+- There is no full-page generic link fallback. If the result container is
+  missing, the engine reports an error instead of showing navigation links.
+
+## Request behavior
+
+- Each request creates a fresh `curlv.Curl`.
+- `closews()` is called after each request.
+- No `Curl` instance is cached.
+- Cookies live in an in-memory `CookieJar` for one search request.
+- Timeouts are set through `Curl.ch` and `CURLOPT_TIMEOUT`; `curlv` is not
+  modified.
+- Response bodies are capped at 2 MiB.
+
+## Build and test
+
+```sh
+cd http/haddy
+~/bprog/vlang-20261206-0.5.0/v test .
+~/bprog/vlang-20261206-0.5.0/v -o haddy- haddy.vsh
+```
+
+Manual smoke:
+
+```sh
+curl 'http://127.0.0.1:8080/bigo/search?q=vlang&mode=all'
+```
+
+## Known limits
+
+- Bing RSS is a public feed with its own usage terms.
+- Google may require JavaScript even with English main-site parameters.
+- Yandex may require a captcha.
+- DuckDuckGo may return 202 anomaly pages.
+- Brave may rate-limit or require verification; result links go through
+  `search.brave.com`.
+- Google and Yandex have no reliable keyless web-result API; official APIs
+  require keys and are paid or restricted.

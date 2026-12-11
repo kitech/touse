@@ -17,6 +17,7 @@ pub:
 	title   string
 	url     string
 	snippet string
+	source  string
 }
 
 // BigoEngineResult is the per-engine outcome shown on the result page.
@@ -27,6 +28,7 @@ pub mut:
 	results    []BigoResult
 	err        string
 	elapsed_ms i64
+	bytes      int
 	fallback   bool
 }
 
@@ -35,7 +37,7 @@ pub fn bigo_engine_list() []BigoEngine {
 		BigoEngine{
 			id:    'bing'
 			label: 'Bing'
-			host:  'global.bing.com'
+			host:  'www2.bing.com'
 		},
 		BigoEngine{
 			id:    'google'
@@ -51,6 +53,11 @@ pub fn bigo_engine_list() []BigoEngine {
 			id:    'ddg'
 			label: 'DuckDuckGo'
 			host:  'html.duckduckgo.com'
+		},
+		BigoEngine{
+			id:    'brave'
+			label: 'Brave'
+			host:  'search.brave.com'
 		},
 	]
 }
@@ -81,14 +88,24 @@ pub fn bigo_engine_host(id string) string {
 	return ''
 }
 
+pub fn bigo_bing_urls(q string, rss bool) []string {
+	encoded := urllib.query_escape(q)
+	tail := if rss {
+		'format=rss&q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
+	} else {
+		'q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE'
+	}
+	return [
+		'https://www2.bing.com/search?${tail}',
+		'https://www.bing.com/search?${tail}',
+	]
+}
+
 pub fn bigo_engine_url(id string, q string, rss bool) string {
 	encoded := urllib.query_escape(q)
 	match id {
 		'bing' {
-			if rss {
-				return 'https://global.bing.com/search?format=rss&q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
-			}
-			return 'https://global.bing.com/search?q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
+			return bigo_bing_urls(q, rss)[0]
 		}
 		'google' {
 			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&pws=0&gws_rd=cr'
@@ -98,6 +115,9 @@ pub fn bigo_engine_url(id string, q string, rss bool) string {
 		}
 		'ddg' {
 			return 'https://html.duckduckgo.com/html/?q=${encoded}&kl=us-en'
+		}
+		'brave' {
+			return 'https://search.brave.com/search?q=${encoded}&source=web'
 		}
 		else {
 			return ''
@@ -111,7 +131,7 @@ pub fn bigo_host_allowed(id string, host string) bool {
 	h := host.to_lower()
 	match id {
 		'bing' {
-			return h == 'global.bing.com'
+			return h == 'www2.bing.com' || h == 'www.bing.com'
 		}
 		'google' {
 			return h == 'www.google.com'
@@ -121,6 +141,9 @@ pub fn bigo_host_allowed(id string, host string) bool {
 		}
 		'ddg' {
 			return h == 'html.duckduckgo.com'
+		}
+		'brave' {
+			return h == 'search.brave.com'
 		}
 		else {
 			return false
@@ -143,6 +166,9 @@ pub fn bigo_normalize_engine(id string) string {
 		'ddg', 'duckduckgo', 'd' {
 			return 'ddg'
 		}
+		'brave', 'br' {
+			return 'brave'
+		}
 		else {
 			return ''
 		}
@@ -150,9 +176,8 @@ pub fn bigo_normalize_engine(id string) string {
 }
 
 fn bigo_seed_cookies(jar &CookieJar) {
-	// Bing's international preference. global.bing.com is used directly, so
-	// this is a belt-and-suspenders hint rather than a redirect workaround.
-	jar.seed('bing.com', 'ENSEARCH', 'BENVER=1')
+	// No Bing seed cookie: ENSEARCH=BENVER=1 caused Bing to serve a
+	// no-results template through this proxy path.
 	// Old generic Google consent cookie. If Google still returns a consent
 	// page, the engine reports consent required instead of following it.
 	jar.seed('google.com', 'CONSENT', 'YES+')

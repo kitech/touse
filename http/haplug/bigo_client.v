@@ -5,12 +5,13 @@ import os
 import sync
 import vcp.curlv
 
-#flag -lcurl
+// #flag -lcurl
 #include "curl/curl.h"
 
 fn C.curl_easy_setopt(handle voidptr, option int, value voidptr) int
 
 const bigo_user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const bigo_bing_netsurf_user_agent = 'Mozilla/5.0 (Arch Linux; X11; Linux) NetSurf/3.11'
 const bigo_max_body = 2 * 1024 * 1024
 
 // BigoOptions controls outbound search requests only.
@@ -25,6 +26,7 @@ struct BigoFetch {
 	status  int
 	body    string
 	headers []string
+	bytes   int
 }
 
 struct BigoClient {
@@ -60,13 +62,17 @@ fn (c &BigoClient) ensure_init() {
 }
 
 fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
+	return c.fetch_ua(url, jar, bigo_user_agent)
+}
+
+fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 	c.ensure_init()
 	mut u := curlv.new()
 	defer {
 		u.closews()
 	}
 	u.url(url)
-	u.useragent(bigo_user_agent)
+	u.useragent(ua)
 	u.header('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
 	u.header('Accept-Language', 'en-US,en;q=0.9')
 	ck := jar.header(bigo_url_host(url))
@@ -86,7 +92,15 @@ fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
 	if res.stcode == 403 || res.stcode == 429 {
 		return error('rate limited (${res.stcode})')
 	}
-	if res.stcode < 200 || res.stcode >= 300 {
+	if res.stcode == 202 {
+		return BigoFetch{
+			status:  202
+			body:    res.data
+			headers: res.headers
+			bytes:   res.data.len
+		}
+	}
+	if res.stcode != 200 {
 		return error('http ${res.stcode}')
 	}
 	if res.data.len == 0 {
@@ -98,9 +112,10 @@ fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
 		res.data
 	}
 	return BigoFetch{
-		status:  res.stcode
+		status:  200
 		body:    body
 		headers: res.headers
+		bytes:   res.data.len
 	}
 }
 

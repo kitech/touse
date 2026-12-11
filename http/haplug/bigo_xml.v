@@ -2,8 +2,13 @@ module haplug
 
 import touse.xml
 
+fn bigo_looks_like_xml(body string) bool {
+	s := body.trim_space()
+	return s.starts_with('<?xml') || s.starts_with('<rss') || s.starts_with('<feed')
+}
+
 fn bigo_parse_bing_rss(body string) ![]BigoResult {
-	doc := xml.parse_document(body)
+	doc := xml.parse_document(bigo_strip_xml_decl(body))
 	if doc == vnil {
 		return error('xml parse failed')
 	}
@@ -33,6 +38,16 @@ fn bigo_parse_bing_rss(body string) ![]BigoResult {
 		}
 	}
 	return out
+}
+
+fn bigo_strip_xml_decl(body string) string {
+	mut s := body.trim_space()
+	if s.starts_with('<?xml') {
+		if end := s.index('?>') {
+			s = s[end + 2..].trim_space()
+		}
+	}
+	return s
 }
 
 fn bigo_xml_find_all(node &xml.Node2, name string, mut out []&xml.Node2, depth int) {
