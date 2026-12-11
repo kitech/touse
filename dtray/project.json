@@ -1,0 +1,19 @@
+{
+  "langrev": "1",
+  "sources": [ "dtray.c3" ],
+  "test-sources": [ "dtray_test.c3" ],
+  "output": ".",
+  "linked-libraries": [ "dl" ],
+  "targets": {
+    "dtray_demo": {
+      "type": "executable",
+      "sources": [ "dtray.c3", "demo.c3" ]
+    },
+    "dtray_lib": {
+      "type": "static-lib"
+    },
+    "dtray_test": {
+      "type": "test"
+    }
+  }
+}
