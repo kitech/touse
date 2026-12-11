@@ -4,6 +4,9 @@ import os
 import rand
 import time
 
+// fm_version is shown in the top-right corner of every file manager page.
+pub const fm_version = '0.1.0'
+
 // FileManagerOptions configures the embedded, server-rendered file manager.
 //
 // The UI deliberately uses HTML 4.01 and a small CSS 2.1 subset with no
@@ -591,7 +594,9 @@ fn fm_page(title string, body string) string {
 	out += 'form{display:inline}table.files form input[type=text]{width:9em}'
 	out += 'textarea{width:95%;font-family:monospace}'
 	out += '.crumbs{color:#555}.error{color:#a00}'
+	out += '.fm-version{position:fixed;top:.4em;right:.6em;color:#666;font-size:.85em}'
 	out += '</style></head><body>'
+	out += '<div class="fm-version">fm v${html_escape(fm_version)}</div>'
 	out += body
 	out += '<hr><p class="crumbs">Server-rendered file manager (HTML 4.01, no JavaScript).</p>'
 	out += '</body></html>'

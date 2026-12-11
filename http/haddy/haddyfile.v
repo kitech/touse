@@ -241,14 +241,11 @@ fn (mut p HaddyParser) parse_global() !AdminConfig {
 		match t.text.to_lower() {
 			'admin' {
 				if args.len == 0 {
-					return error('line ${t.line}: admin needs an address or "off"')
+					return error('line ${t.line}: admin needs "on" or "off"')
 				}
-				if args[0].text.to_lower() == 'off' {
-					admin.enabled = false
-				} else {
-					admin.enabled = true
-					admin.listen = args[0].text
-				}
+				// A legacy address argument is accepted as "on"; the admin API
+				// is always served under /adm on the site listeners.
+				admin.enabled = args[0].text.to_lower() != 'off'
 			}
 			'admin_token' {
 				if args.len != 1 {

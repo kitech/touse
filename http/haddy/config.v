@@ -12,11 +12,10 @@ pub mut:
 	base_dir string @[json: '-']
 }
 
-// AdminConfig controls the admin API listener.
+// AdminConfig controls the admin API served under /adm on every listener.
 pub struct AdminConfig {
 pub mut:
-	enabled bool   = true
-	listen  string = '127.0.0.1:2019'
+	enabled bool = true
 	token   string
 }
 
@@ -117,12 +116,6 @@ pub fn parse_haddyfile(text string, base_dir string) !Config {
 // prepare fills defaults and normalizes all fields. It does not touch the
 // filesystem; use validate afterwards to check directories and URLs.
 pub fn (mut cfg Config) prepare() ! {
-	if cfg.admin.enabled {
-		if cfg.admin.listen.trim_space() == '' {
-			cfg.admin.listen = '127.0.0.1:2019'
-		}
-		parse_listen(cfg.admin.listen)!
-	}
 	for i in 0 .. cfg.sites.len {
 		site_listen := cfg.sites[i].listen.trim_space()
 		if site_listen == '' {
@@ -248,9 +241,11 @@ pub fn (cfg &Config) validate() ! {
 		return error('config: at least one site is required')
 	}
 	if cfg.admin.enabled && cfg.admin.token == '' {
-		host, _ := parse_listen(cfg.admin.listen)!
-		if !is_loopback_host(host) {
-			return error('admin: a non-loopback listener requires admin.token')
+		for site in cfg.sites {
+			host, _ := parse_listen(site.listen)!
+			if !is_loopback_host(host) {
+				return error('admin: a non-loopback listener requires admin.token')
+			}
 		}
 	}
 	for si, site in cfg.sites {

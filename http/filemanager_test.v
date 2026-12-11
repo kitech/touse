@@ -220,6 +220,8 @@ fn test_filemanager_listing_download_and_editor() {
 	assert body.contains('New directory')
 	assert body.contains('New text file')
 	assert body.contains('Upload file')
+	assert body.contains('class="fm-version"')
+	assert body.contains('fm v${fm_version}')
 	assert !body.contains('leak.txt')
 	assert fm_token_from(body) != ''
 

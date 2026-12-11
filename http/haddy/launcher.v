@@ -26,18 +26,17 @@ mut:
 	port   int
 }
 
-// Launcher owns every listener described by a Config plus the admin listener.
+// Launcher owns every listener described by a Config. The admin API is served
+// under /adm on each listener, so it has no separate server or port.
 pub struct Launcher {
 pub mut:
 	config      Config
 	config_path string
 mut:
-	listeners    map[string]&ListenerState
-	admin_server &http.Server = unsafe { nil }
-	admin_worker thread
-	admin_on     bool
-	mu           &sync.Mutex = unsafe { nil }
-	apply_mu     &sync.Mutex = unsafe { nil }
+	listeners map[string]&ListenerState
+	stats     &Stats             = unsafe { nil }
+	mu        &sync.Mutex        = unsafe { nil }
+	apply_mu  &sync.Mutex        = unsafe { nil }
 }
 
 // new_launcher creates a stopped launcher for cfg.
@@ -46,12 +45,14 @@ pub fn new_launcher(cfg Config, config_path string) &Launcher {
 		config:      cfg
 		config_path: config_path
 		listeners:   map[string]&ListenerState{}
+		stats:       new_stats()
 		mu:          sync.new_mutex()
 		apply_mu:    sync.new_mutex()
 	}
 }
 
-// start validates the config, starts every listener and the admin API.
+// start validates the config and starts every listener. The admin API is
+// mounted under /adm on each of them.
 pub fn (mut l Launcher) start() ! {
 	cfg := l.config
 	cfg.validate()!
@@ -62,7 +63,6 @@ pub fn (mut l Launcher) start() ! {
 		entries := build_entries(&cfg, listen)!
 		l.start_listener(&cfg, listen, entries)!
 	}
-	l.start_admin()!
 }
 
 // run starts the launcher and blocks forever. Ctrl+C is handled by the
@@ -74,7 +74,7 @@ pub fn (mut l Launcher) run() ! {
 	}
 }
 
-// stop asks every listener and the admin server to exit.
+// stop asks every listener to exit.
 pub fn (mut l Launcher) stop() {
 	l.mu.lock()
 	states := l.listeners.values()
@@ -82,21 +82,15 @@ pub fn (mut l Launcher) stop() {
 	for state in states {
 		state.server.stop()
 	}
-	if l.admin_on && l.admin_server != unsafe { nil } {
-		l.admin_server.stop()
-	}
 }
 
-// wait joins every listener thread plus the admin thread.
+// wait joins every listener thread.
 pub fn (mut l Launcher) wait() {
 	l.mu.lock()
 	states := l.listeners.values()
 	l.mu.unlock()
 	for state in states {
 		state.worker.wait()
-	}
-	if l.admin_on {
-		l.admin_worker.wait()
 	}
 }
 
@@ -176,7 +170,7 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 		port:              port
 		accept_timeout_ms: 20
 	})
-	server.mount('/', store.handler())
+	server.mount('/', l.stats_handler(listen, l.admin_handler(store.handler())))
 	server.listen()!
 	bound := server.bound_port()!
 	mut state := &ListenerState{
@@ -203,6 +197,28 @@ fn (mut l Launcher) remove_listener(listen string) {
 
 fn serve_listener(mut server http.Server) {
 	server.run() or {}
+}
+
+// stats_handler measures every request, including /adm, before the response is
+// written. It wraps the admin handler so the admin API is included in the same
+// counters.
+fn (mut l Launcher) stats_handler(listen string, inner http.Handler) http.Handler {
+	return fn [l, listen, inner] (mut req http.Request, mut res http.Response) ! {
+		l.stats.begin()
+		sw := time.new_stopwatch()
+		defer {
+			bytes := stats_body_bytes(req.method, res.status, res.body_len())
+			l.stats.record(listen, res.status, bytes, sw.elapsed())
+		}
+		inner(mut req, mut res)!
+	}
+}
+
+fn stats_body_bytes(method string, status int, n int) int {
+	if method == 'HEAD' || (status >= 100 && status < 200) || status == 204 || status == 304 {
+		return 0
+	}
+	return n
 }
 
 fn new_store(entries []RouteEntry) &RouteStore {

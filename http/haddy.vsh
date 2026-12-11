@@ -15,15 +15,16 @@ Arguments:
 Options:
   -c, --config <path>    Config file to load
   -l, --listen <addr>    Override the first site listen address (host:port)
-  -a, --admin <addr>     Admin API listen address, or "off" to disable
+  -a, --admin <on|off>   Enable/disable the /adm admin API
   -t, --token <token>    Admin API token (Bearer or X-Admin-Token)
-  -r, --root <dir>       Serve <dir> with the built-in default config
+  -r, --root <dir>       Serve <dir> with the static file server at /
+      --fm <dir>         Serve <dir> with the file manager at /fm
   -h, --help             Show this help
 
 Values may be given as "--config path", "--config=path", "-c path" or "-c=path".
 Without a config file haddy starts one site on 127.0.0.1:8080 that answers
-"haddy\\n", or serves --root when it is given. The admin API defaults to
-127.0.0.1:2019.'
+"haddy\\n", or serves --root when it is given. The admin API is served at
+/adm on each site listener; there is no separate admin port.'
 
 // CliOptions is the parsed command line.
 struct CliOptions {
@@ -33,6 +34,7 @@ mut:
 	admin       string
 	token       string
 	root        string
+	fm          string
 }
 
 fn main() {
@@ -50,7 +52,7 @@ fn main() {
 	mut cfg := if config_path != '' {
 		haddy.load_config(config_path) or { fail('${config_path}: ${err}') }
 	} else {
-		default_config(opts.listen, opts.admin, opts.token, opts.root)
+		default_config(opts.listen, opts.admin, opts.token, opts.root, opts.fm)
 	}
 
 	if opts.listen != '' {
@@ -60,12 +62,7 @@ fn main() {
 		cfg.sites[0].listen = opts.listen
 	}
 	if opts.admin != '' {
-		if opts.admin.to_lower() == 'off' {
-			cfg.admin.enabled = false
-		} else {
-			cfg.admin.enabled = true
-			cfg.admin.listen = opts.admin
-		}
+		cfg.admin.enabled = opts.admin.to_lower() != 'off'
 	}
 	if opts.token != '' {
 		cfg.admin.token = opts.token
@@ -77,9 +74,10 @@ fn main() {
 	for key in launcher.listens() {
 		port := launcher.port(key) or { 0 }
 		println('haddy: listen ${key} -> port ${port}')
-	}
-	if cfg.admin.enabled {
-		println('haddy: admin http://${cfg.admin.listen}')
+		if cfg.admin.enabled {
+			host := key.all_before_last(':')
+			println('haddy: admin http://${host}:${port}/adm')
+		}
 	}
 	println('haddy: ready (Ctrl+C to stop)')
 	for {
@@ -127,7 +125,7 @@ fn parse_args(args []string) !CliOptions {
 			exit(0)
 		}
 		if name !in ['-c', '--config', '-l', '--listen', '-a', '--admin', '-t', '--token', '-r',
-			'--root'] {
+			'--root', '--fm'] {
 			return error('unknown option "${name}" (try --help)')
 		}
 		mut value := inline_value
@@ -156,6 +154,9 @@ fn parse_args(args []string) !CliOptions {
 			}
 			'-r', '--root' {
 				opts.root = value
+			}
+			'--fm' {
+				opts.fm = value
 			}
 			else {}
 		}
@@ -188,41 +189,54 @@ fn split_option(arg string) (string, string, bool) {
 	return arg, '', false
 }
 
-fn default_config(listen string, admin string, token string, root string) haddy.Config {
+fn default_config(listen string, admin string, token string, root string, fm string) haddy.Config {
 	addr := if listen != '' { listen } else { '127.0.0.1:8080' }
-	handler := if root != '' {
-		haddy.HandlerConfig{
-			kind:    'static'
-			root:    root
-			listing: true
+	mut routes := []haddy.Route{}
+	// The file manager is registered first so /fm/ is not swallowed by the
+	// static /* route below.
+	if fm != '' {
+		routes << haddy.Route{
+			match:   haddy.Match{
+				path: '/fm/*'
+			}
+			handler: haddy.HandlerConfig{
+				kind: 'filemanager'
+				root: fm
+			}
 		}
-	} else {
-		haddy.HandlerConfig{
-			kind: 'respond'
-			body: 'haddy\n'
+	}
+	if root != '' {
+		routes << haddy.Route{
+			match:   haddy.Match{
+				path: '/*'
+			}
+			handler: haddy.HandlerConfig{
+				kind:    'static'
+				root:    root
+				listing: true
+			}
+		}
+	} else if fm == '' {
+		routes << haddy.Route{
+			match:   haddy.Match{
+				path: '/*'
+			}
+			handler: haddy.HandlerConfig{
+				kind: 'respond'
+				body: 'haddy\n'
+			}
 		}
 	}
 	mut cfg := haddy.Config{
 		sites: [
 			haddy.Site{
 				listen: addr
-				routes: [
-					haddy.Route{
-						match:   haddy.Match{
-							path: '/*'
-						}
-						handler: handler
-					},
-				]
+				routes: routes
 			},
 		]
 	}
 	if admin != '' {
-		if admin.to_lower() == 'off' {
-			cfg.admin.enabled = false
-		} else {
-			cfg.admin.listen = admin
-		}
+		cfg.admin.enabled = admin.to_lower() != 'off'
 	}
 	if token != '' {
 		cfg.admin.token = token

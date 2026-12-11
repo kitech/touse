@@ -137,7 +137,7 @@ fn test_parse_json_config() {
 fn test_parse_haddyfile() {
 	text := '
 {
-	admin 127.0.0.1:0
+	admin on
 	admin_token s3cret
 }
 
@@ -163,7 +163,6 @@ fn test_parse_haddyfile() {
 '
 	cfg := parse_haddyfile(text, '/tmp') or { panic(err) }
 	assert cfg.admin.enabled
-	assert cfg.admin.listen == '127.0.0.1:0'
 	assert cfg.admin.token == 's3cret'
 	assert cfg.sites.len == 1
 	assert cfg.sites[0].hosts == ['example.com']
@@ -417,7 +416,6 @@ fn test_launcher_admin() {
 	mut cfg := Config{
 		admin: AdminConfig{
 			enabled: true
-			listen:  '127.0.0.1:0'
 			token:   's3cret'
 		}
 		sites: [
@@ -445,20 +443,21 @@ fn test_launcher_admin() {
 		l.wait()
 	}
 	site_port := l.port('127.0.0.1:0') or { panic(err) }
-	admin_port := l.admin_server.bound_port() or { panic(err) }
 
-	denied := hd_req(admin_port, 'GET', '/health', [], '')
+	denied := hd_req(site_port, 'GET', '/adm/health', [], '')
 	assert hd_status(denied) == 401
 
-	ok := hd_req(admin_port, 'GET', '/health', ['X-Admin-Token: s3cret'], '')
+	ok := hd_req(site_port, 'GET', '/adm/health', ['X-Admin-Token: s3cret'], '')
 	assert hd_status(ok) == 200
 	assert hd_body(ok).contains('"status":"ok"')
 
-	bearer := hd_req(admin_port, 'GET', '/status', ['Authorization: Bearer s3cret'], '')
+	bearer := hd_req(site_port, 'GET', '/adm/status', ['Authorization: Bearer s3cret'], '')
 	assert hd_status(bearer) == 200
 	assert hd_body(bearer).contains('"sites":1')
+	assert hd_body(bearer).contains('"stats"')
+	assert hd_body(bearer).contains('"requests_total"')
 
-	conf := hd_req(admin_port, 'GET', '/config', ['X-Admin-Token: s3cret'], '')
+	conf := hd_req(site_port, 'GET', '/adm/config', ['X-Admin-Token: s3cret'], '')
 	assert hd_status(conf) == 200
 	assert hd_body(conf).contains('"sites"')
 
@@ -473,7 +472,7 @@ fn test_launcher_admin() {
 	}
 }
 '
-	loaded := hd_req(admin_port, 'POST', '/load', [
+	loaded := hd_req(site_port, 'POST', '/adm/load', [
 		'X-Admin-Token: s3cret',
 		'Content-Type: text/haddyfile',
 	], next)
@@ -482,19 +481,29 @@ fn test_launcher_admin() {
 	assert hd_body(after) == 'v2'
 
 	// /reload requires a config path, which this launcher does not have.
-	reload := hd_req(admin_port, 'POST', '/reload', ['X-Admin-Token: s3cret'], '')
+	reload := hd_req(site_port, 'POST', '/adm/reload', ['X-Admin-Token: s3cret'], '')
 	assert hd_status(reload) == 400
+
+	// /adm requests are part of the same counters.
+	stats := hd_req(site_port, 'GET', '/adm/status', ['X-Admin-Token: s3cret'], '')
+	assert hd_status(stats) == 200
+	assert hd_body(stats).contains('"requests_total"')
+
+	reset := hd_req(site_port, 'POST', '/adm/stats/reset', ['X-Admin-Token: s3cret'], '')
+	assert hd_status(reset) == 200
+	after_reset := hd_req(site_port, 'GET', '/adm/status', ['X-Admin-Token: s3cret'], '')
+	assert hd_status(after_reset) == 200
+	assert hd_body(after_reset).contains('"requests_total"')
 }
 
 fn test_admin_non_loopback_requires_token() {
 	mut cfg := Config{
 		admin: AdminConfig{
 			enabled: true
-			listen:  '0.0.0.0:0'
 		}
 		sites: [
 			Site{
-				listen: '127.0.0.1:0'
+				listen: '0.0.0.0:0'
 				routes: [
 					Route{
 						match:   Match{
@@ -531,7 +540,7 @@ fn test_admin_reload_from_file() {
 	cfg_path := os.join_path(fx.base, 'Haddyfile')
 	first := '
 {
-	admin 127.0.0.1:0
+	admin on
 	admin_token tok
 }
 
@@ -550,13 +559,12 @@ fn test_admin_reload_from_file() {
 		l.wait()
 	}
 	site_port := l.port('127.0.0.1:0') or { panic(err) }
-	admin_port := l.admin_server.bound_port() or { panic(err) }
 
 	assert hd_body(hd_req(site_port, 'GET', '/', [], '')) == 'one'
 
 	second := '
 {
-	admin 127.0.0.1:0
+	admin on
 	admin_token tok
 }
 
@@ -567,7 +575,7 @@ fn test_admin_reload_from_file() {
 }
 '
 	os.write_file(cfg_path, second) or { panic(err) }
-	resp := hd_req(admin_port, 'POST', '/reload', ['X-Admin-Token: tok'], '')
+	resp := hd_req(site_port, 'POST', '/adm/reload', ['X-Admin-Token: tok'], '')
 	assert hd_status(resp) == 200
 
 	// The same listener keeps serving, with the new route table.

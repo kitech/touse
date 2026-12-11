@@ -12,115 +12,147 @@ struct AdminStatus {
 	sites   int
 	listens []string
 	admin   string
+	stats   StatsSnapshot
 }
 
 struct AdminError {
 	error string
 }
 
-pub fn (mut l Launcher) start_admin() ! {
-	if !l.config.admin.enabled || l.admin_on {
-		return
+// admin_handler serves the admin API under /adm on an existing listener. Any
+// other path is passed to fallback, so the admin prefix wins over site routes.
+pub fn (mut l Launcher) admin_handler(fallback http.Handler) http.Handler {
+	return fn [l, fallback] (mut req http.Request, mut res http.Response) ! {
+		if !l.config.admin.enabled || (req.path != '/adm' && !req.path.starts_with('/adm/')) {
+			fallback(mut req, mut res)!
+			return
+		}
+		if !admin_authorized(l, &req) {
+			admin_unauthorized(mut res)
+			return
+		}
+		path := if req.path == '/adm' { '/' } else { req.path[4..] }
+		method := req.method.to_upper()
+		match path {
+			'/' {
+				if method != 'GET' {
+					admin_method_not_allowed(mut res, 'GET')
+					return
+				}
+				res.json(AdminStatus{
+					status:  'ok'
+					sites:   l.config.sites.len
+					listens: l.listens()
+					admin:   '/adm'
+					stats:   l.stats.snapshot()
+				})
+			}
+			'/health' {
+				if method != 'GET' {
+					admin_method_not_allowed(mut res, 'GET')
+					return
+				}
+				res.json(AdminHealth{
+					status: 'ok'
+				})
+			}
+			'/status' {
+				if method != 'GET' {
+					admin_method_not_allowed(mut res, 'GET')
+					return
+				}
+				res.json(AdminStatus{
+					status:  'ok'
+					sites:   l.config.sites.len
+					listens: l.listens()
+					admin:   '/adm'
+					stats:   l.stats.snapshot()
+				})
+			}
+			'/config' {
+				if method != 'GET' {
+					admin_method_not_allowed(mut res, 'GET')
+					return
+				}
+				res.json(l.config)
+			}
+			'/load' {
+				if method != 'POST' {
+					admin_method_not_allowed(mut res, 'POST')
+					return
+				}
+				text := req.body_text()
+				if text.trim_space() == '' {
+					res.set_status(400)
+					res.json(AdminError{
+						error: 'empty request body'
+					})
+					return
+				}
+				base := admin_base_dir(l)
+				ctype := (req.header('content-type') or { '' }).to_lower()
+				json_mode := ctype.contains('json') || text.trim_space().starts_with('{')
+				mut cfg := Config{}
+				if json_mode {
+					cfg = parse_json_config(text, base) or {
+						res.set_status(400)
+						res.json(AdminError{
+							error: err.msg()
+						})
+						return
+					}
+				} else {
+					cfg = parse_haddyfile(text, base) or {
+						res.set_status(400)
+						res.json(AdminError{
+							error: err.msg()
+						})
+						return
+					}
+				}
+				l.apply(cfg) or {
+					res.set_status(400)
+					res.json(AdminError{
+						error: err.msg()
+					})
+					return
+				}
+				res.json(AdminHealth{
+					status: 'ok'
+				})
+			}
+			'/reload' {
+				if method != 'POST' {
+					admin_method_not_allowed(mut res, 'POST')
+					return
+				}
+				l.reload() or {
+					res.set_status(400)
+					res.json(AdminError{
+						error: err.msg()
+					})
+					return
+				}
+				res.json(AdminHealth{
+					status: 'ok'
+				})
+			}
+			'/stats/reset' {
+				if method != 'POST' {
+					admin_method_not_allowed(mut res, 'POST')
+					return
+				}
+				l.stats.reset()
+				res.json(AdminHealth{
+					status: 'ok'
+				})
+			}
+			else {
+				res.set_status(404)
+				res.text('not found\n')
+			}
+		}
 	}
-	host, port := parse_listen(l.config.admin.listen)!
-	mut server := http.new_server(http.Config{
-		host:              host
-		port:              port
-		accept_timeout_ms: 20
-	})
-	server.get('/health', fn [l] (mut req http.Request, mut res http.Response) ! {
-		if !admin_authorized(l, &req) {
-			admin_unauthorized(mut res)
-			return
-		}
-		res.json(AdminHealth{
-			status: 'ok'
-		})
-	})
-	server.get('/status', fn [l] (mut req http.Request, mut res http.Response) ! {
-		if !admin_authorized(l, &req) {
-			admin_unauthorized(mut res)
-			return
-		}
-		res.json(AdminStatus{
-			status:  'ok'
-			sites:   l.config.sites.len
-			listens: l.listens()
-			admin:   l.config.admin.listen
-		})
-	})
-	server.get('/config', fn [l] (mut req http.Request, mut res http.Response) ! {
-		if !admin_authorized(l, &req) {
-			admin_unauthorized(mut res)
-			return
-		}
-		res.json(l.config)
-	})
-	server.post('/load', fn [l] (mut req http.Request, mut res http.Response) ! {
-		if !admin_authorized(l, &req) {
-			admin_unauthorized(mut res)
-			return
-		}
-		text := req.body_text()
-		if text.trim_space() == '' {
-			res.set_status(400)
-			res.json(AdminError{
-				error: 'empty request body'
-			})
-			return
-		}
-		base := admin_base_dir(l)
-		ctype := (req.header('content-type') or { '' }).to_lower()
-		json_mode := ctype.contains('json') || text.trim_space().starts_with('{')
-		mut cfg := Config{}
-		if json_mode {
-			cfg = parse_json_config(text, base) or {
-				res.set_status(400)
-				res.json(AdminError{
-					error: err.msg()
-				})
-				return
-			}
-		} else {
-			cfg = parse_haddyfile(text, base) or {
-				res.set_status(400)
-				res.json(AdminError{
-					error: err.msg()
-				})
-				return
-			}
-		}
-		l.apply(cfg) or {
-			res.set_status(400)
-			res.json(AdminError{
-				error: err.msg()
-			})
-			return
-		}
-		res.json(AdminHealth{
-			status: 'ok'
-		})
-	})
-	server.post('/reload', fn [l] (mut req http.Request, mut res http.Response) ! {
-		if !admin_authorized(l, &req) {
-			admin_unauthorized(mut res)
-			return
-		}
-		l.reload() or {
-			res.set_status(400)
-			res.json(AdminError{
-				error: err.msg()
-			})
-			return
-		}
-		res.json(AdminHealth{
-			status: 'ok'
-		})
-	})
-	server.listen()!
-	l.admin_server = server
-	l.admin_on = true
-	l.admin_worker = spawn serve_listener(mut server)
 }
 
 fn admin_base_dir(l &Launcher) string {
@@ -128,6 +160,12 @@ fn admin_base_dir(l &Launcher) string {
 		return os.dir(os.abs_path(l.config_path))
 	}
 	return os.getwd()
+}
+
+fn admin_method_not_allowed(mut res http.Response, allow string) {
+	res.set_status(405)
+	res.header('Allow', allow)
+	res.text('method not allowed\n')
 }
 
 fn admin_authorized(l &Launcher, req &http.Request) bool {
