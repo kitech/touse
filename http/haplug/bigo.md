@@ -123,6 +123,11 @@ uses that structural fallback to handle Bing class renames. Challenge markers
 such as `challenge/verify`, `verifyEndpoint`, and `captchaSuccessPostMessage`
 are reported as `bing challenge required`.
 
+When every HTML attempt returns a thin page with no results (and no explicit
+challenge), bigo runs that page's inline scripts with the warm-up JS shim,
+seeds the resulting cookies and retries the same URL once. Bing uses this
+two-phase cookie computation for suspicious clients (SearXNG #2641).
+
 Bing result links may be `https://www.bing.com/ck/a?...` redirects. The parser
 decodes the `u=a1<base64url>` parameter to the real target and shows the
 `cite` text as the source label. If decoding fails the redirect link is kept.
@@ -139,16 +144,17 @@ This matches the browser that was verified against the same proxy exit.
 ### Google
 
 ```text
-https://www.google.com/search?q=<q>&hl=en&gl=us&pws=0&gws_rd=cr&sca_esv=1&adtest=on&adtest-useragent=SAMSUNG-GT-S5230&adtest=preview
+https://www.google.com/search?q=<q>&hl=en&gl=us&gbv=1&num=10
 ```
 
-`sca_esv=1` and the `adtest` parameters follow SearXNG's Google engine: they
-often avoid the JavaScript challenge and return direct result links.
+`gbv=1` requests Google's basic HTML variant, which has minimal JavaScript
+protection.
 
 Seed cookie:
 
 ```text
 CONSENT=YES+
+SOCS=CAI
 ```
 
 Google may return an `enablejs` challenge. That is reported as:
@@ -190,6 +196,9 @@ reCAPTCHA / `showcaptchafast` is reported as-is:
 ```text
 captcha required
 ```
+
+When the proxied attempt hits the captcha, a rate limit or an error, bigo
+repeats the request once without a proxy (direct connection), like Bing.
 
 No attempt is made to solve or replay a challenge.
 
@@ -364,6 +373,9 @@ country site.
 - Timeouts are set through `Curl.ch` and `CURLOPT_TIMEOUT`; `curlv` is not
   modified.
 - Response bodies are capped at 2 MiB.
+- Bing and Yandex try the normal proxy flow first; when every attempt fails
+  they retry the same flow without a proxy (direct connection), but only when
+  a proxy is actually in effect.
 
 ## Warm-up
 

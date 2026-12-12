@@ -160,11 +160,18 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 	ch <- r
 }
 
-fn bigo_fetch_bing(client &BigoClient, jar &CookieJar, q string, rss bool) (BigoFetch, string) {
-	return bigo_fetch_bing_ua(client, jar, q, rss, bigo_user_agent)
+fn bigo_engine_fetch(client &BigoClient, jar &CookieJar, url string, ua string, direct bool) !BigoFetch {
+	if direct {
+		return client.fetch_ua_direct(url, jar, ua)
+	}
+	return client.fetch_ua(url, jar, ua)
 }
 
-fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua string) (BigoFetch, string) {
+fn bigo_fetch_bing(client &BigoClient, jar &CookieJar, q string, rss bool, direct bool) (BigoFetch, string) {
+	return bigo_fetch_bing_ua(client, jar, q, rss, bigo_user_agent, direct)
+}
+
+fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua string, direct bool) (BigoFetch, string) {
 	mut last_err := ''
 	for url in bigo_bing_urls(q, rss) {
 		if !bigo_host_allowed('bing', bigo_url_host(url)) {
@@ -173,7 +180,7 @@ fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua
 		}
 		mut f := BigoFetch{}
 		mut ferr := ''
-		f = client.fetch_ua(url, jar, ua) or {
+		f = bigo_engine_fetch(client, jar, url, ua, direct) or {
 			ferr = err.msg()
 			BigoFetch{}
 		}
@@ -189,7 +196,7 @@ fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua
 	return BigoFetch{}, last_err
 }
 
-fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string) ([]BigoResult, BigoFetch, string) {
+fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string, direct bool) ([]BigoResult, BigoFetch, string) {
 	mut last := BigoFetch{}
 	mut last_err := 'html: no attempt'
 	// www2.bing.com often serves the no-results template while www.bing.com
@@ -199,7 +206,7 @@ fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string) (
 			last_err = 'html: host not allowed: ${bigo_url_host(url)}'
 			continue
 		}
-		html := client.fetch_ua(url, jar, ua) or {
+		html := bigo_engine_fetch(client, jar, url, ua, direct) or {
 			last_err = 'html: ${err.msg()}'
 			continue
 		}
@@ -230,12 +237,84 @@ fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string) (
 	return []BigoResult{}, last, last_err
 }
 
+// BigoBingRetry is the outcome of the two-phase Bing challenge: the thin page
+// computes cookies in JS and the retried request returns the results.
+struct BigoBingRetry {
+	results []BigoResult
+	bytes   int
+	scripts int
+	ms      i64
+	lines   int
+}
+
+// bigo_bing_should_js_retry is true for a thin page that is not an explicit
+// challenge; Bing answers those with 200 and no results until the JS-set
+// cookies are present (SearXNG #2641).
+fn bigo_bing_should_js_retry(body string, results_len int) bool {
+	if results_len > 0 || body == '' {
+		return false
+	}
+	return !bigo_bing_challenge(body)
+}
+
+fn bigo_bing_js_retry(client &BigoClient, jar &CookieJar, page_url string, body string, direct bool) BigoBingRetry {
+	mut retry := BigoBingRetry{}
+	scripts := bigo_warmup_scripts(body, client.html)
+	if scripts.len == 0 {
+		return retry
+	}
+	retry.scripts = scripts.len
+	run := bigo_warmup_run_js(client, jar, page_url, scripts)
+	retry.ms = run.ms
+	retry.lines = run.lines
+	if run.err != '' {
+		eprintln('[bigo] bing challenge js: ${run.err}')
+	}
+	bigo_warmup_seed_cookies(jar, bigo_url_host(page_url), run.cookie)
+	f := bigo_engine_fetch(client, jar, page_url, bigo_user_agent, direct) or {
+		return retry
+	}
+	retry.bytes = f.bytes
+	retry.results = bigo_parse_bing_html(f.body, client.html) or { []BigoResult{} }
+	return retry
+}
+
 fn bigo_search_bing(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+	return bigo_direct_fallback(client, jar, q, bigo_bing_search)
+}
+
+// BigoSearchFn is one engine phase; direct forces a connection without proxy.
+type BigoSearchFn = fn (client &BigoClient, jar &CookieJar, q string, direct bool) BigoEngineResult
+
+// bigo_direct_fallback runs the normal (proxied) phase first and repeats it
+// without a proxy only when a proxy is in effect and the first phase failed.
+fn bigo_direct_fallback(client &BigoClient, jar &CookieJar, q string, search BigoSearchFn) BigoEngineResult {
+	r := search(client, jar, q, false)
+	if r.results.len > 0 {
+		return r
+	}
+	// No proxy in effect: a direct retry would repeat the same requests.
+	if effective_proxy(client.opts.proxy, client.opts.proxy_disabled) == '' {
+		return r
+	}
+	d := search(client, jar, q, true)
+	if d.results.len > 0 {
+		mut out := d
+		out.fallback = true
+		return out
+	}
+	mut out := r
+	out.err = '${r.err}; direct: ${d.err}'
+	out.bytes += d.bytes
+	return out
+}
+
+fn bigo_bing_search(client &BigoClient, jar &CookieJar, q string, direct bool) BigoEngineResult {
 	mut r := BigoEngineResult{
 		engine: 'bing'
 		label:  'Bing'
 	}
-	rss, rss_ferr := bigo_fetch_bing(client, jar, q, true)
+	rss, rss_ferr := bigo_fetch_bing(client, jar, q, true, direct)
 	r.bytes += rss.bytes
 	mut rss_err := if rss_ferr != '' { 'rss: ${rss_ferr}' } else { '' }
 	if rss_err == '' {
@@ -255,19 +334,31 @@ fn bigo_search_bing(client &BigoClient, jar &CookieJar, q string) BigoEngineResu
 			}
 		}
 	}
-	results, html, html_err := bigo_bing_try_html(client, jar, q, bigo_user_agent)
+	results, html, html_err := bigo_bing_try_html(client, jar, q, bigo_user_agent, direct)
 	r.bytes += html.bytes
 	if results.len > 0 {
 		r.results = results
 		r.fallback = true
 		return r
 	}
-	results_ns, html_ns, html_ns_err := bigo_bing_try_html(client, jar, q, bigo_bing_netsurf_user_agent)
+	results_ns, html_ns, html_ns_err := bigo_bing_try_html(client, jar, q, bigo_bing_netsurf_user_agent, direct)
 	r.bytes += html_ns.bytes
 	if results_ns.len > 0 {
 		r.results = results_ns
 		r.fallback = true
 		return r
+	}
+	if bigo_bing_should_js_retry(html_ns.body, results_ns.len) {
+		retry := bigo_bing_js_retry(client, jar, html_ns.url, html_ns.body, direct)
+		r.bytes += retry.bytes
+		r.warm_scripts += retry.scripts
+		r.warm_ms += retry.ms
+		r.warm_lines += retry.lines
+		if retry.results.len > 0 {
+			r.results = retry.results
+			r.fallback = true
+			return r
+		}
 	}
 	r.err = '${rss_err}; ${html_err}; netsurf: ${html_ns_err}'
 	return r
@@ -354,11 +445,16 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 }
 
 fn bigo_search_yandex(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+	return bigo_direct_fallback(client, jar, q, bigo_yandex_search)
+}
+
+fn bigo_yandex_search(client &BigoClient, jar &CookieJar, q string, direct bool) BigoEngineResult {
 	mut r := BigoEngineResult{
 		engine: 'yandex'
 		label:  'Yandex'
 	}
-	f := client.fetch(bigo_engine_url('yandex', q, false), jar) or {
+	f := bigo_engine_fetch(client, jar, bigo_engine_url('yandex', q, false), bigo_user_agent,
+		direct) or {
 		r.err = err.msg()
 		return r
 	}

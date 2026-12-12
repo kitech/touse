@@ -29,6 +29,7 @@ struct BigoFetch {
 	body    string
 	headers []string
 	bytes   int
+	url     string
 }
 
 struct BigoClient {
@@ -71,15 +72,15 @@ fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
 // applying any status policy. Engines that handle rate limiting themselves
 // (brave) use it; everything else uses fetch_ua.
 fn (c &BigoClient) fetch_raw(url string, jar &CookieJar, ua string) !BigoFetch {
-	return c.fetch_raw_req(url, jar, ua, 'get', '')
+	return c.fetch_raw_req(url, jar, ua, 'get', '', false)
 }
 
 // fetch_raw_post sends an urlencoded form body through the same pipeline.
 fn (c &BigoClient) fetch_raw_post(url string, jar &CookieJar, ua string, data string) !BigoFetch {
-	return c.fetch_raw_req(url, jar, ua, 'post', data)
+	return c.fetch_raw_req(url, jar, ua, 'post', data, false)
 }
 
-fn (c &BigoClient) fetch_raw_req(url string, jar &CookieJar, ua string, method string, data string) !BigoFetch {
+fn (c &BigoClient) fetch_raw_req(url string, jar &CookieJar, ua string, method string, data string, direct bool) !BigoFetch {
 	c.ensure_init()
 	mut u := curlv.new()
 	defer {
@@ -107,7 +108,7 @@ fn (c &BigoClient) fetch_raw_req(url string, jar &CookieJar, ua string, method s
 	if ck != '' {
 		u.cookie(ck)
 	}
-	c.set_curl_options(u)
+	c.set_curl_options(u, direct)
 	res := if method == 'post' {
 		u.post() or { return error('request failed: ${err.msg()}') }
 	} else {
@@ -124,11 +125,21 @@ fn (c &BigoClient) fetch_raw_req(url string, jar &CookieJar, ua string, method s
 		body:    body
 		headers: res.headers
 		bytes:   res.data.len
+		url:     url
 	}
 }
 
 fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
-	f := c.fetch_raw(url, jar, ua)!
+	return c.fetch_ua_req(url, jar, ua, false)
+}
+
+// fetch_ua_direct is fetch_ua with an explicit empty proxy (direct connect).
+fn (c &BigoClient) fetch_ua_direct(url string, jar &CookieJar, ua string) !BigoFetch {
+	return c.fetch_ua_req(url, jar, ua, true)
+}
+
+fn (c &BigoClient) fetch_ua_req(url string, jar &CookieJar, ua string, direct bool) !BigoFetch {
+	f := c.fetch_raw_req(url, jar, ua, 'get', '', direct)!
 	if f.status >= 300 && f.status < 400 {
 		loc := bigo_header_value(f.headers, 'location') or { '' }
 		if loc != '' {
@@ -148,12 +159,12 @@ fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 	return f
 }
 
-fn (c &BigoClient) set_curl_options(u &curlv.Curl) {
+fn (c &BigoClient) set_curl_options(u &curlv.Curl, direct bool) {
 	timeout := if c.opts.timeout_seconds > 0 { c.opts.timeout_seconds } else { 15 }
 	C.curl_easy_setopt(u.ch, C.CURLOPT_TIMEOUT, voidptr(timeout))
 	C.curl_easy_setopt(u.ch, C.CURLOPT_CONNECTTIMEOUT, voidptr(8))
 	C.curl_easy_setopt(u.ch, C.CURLOPT_ACCEPT_ENCODING, voidptr('gzip, deflate, br'.str))
-	if c.opts.proxy_disabled {
+	if direct || c.opts.proxy_disabled {
 		// An explicit empty proxy disables libcurl's environment lookup.
 		C.curl_easy_setopt(u.ch, C.CURLOPT_PROXY, voidptr(''.str))
 	} else {

@@ -136,7 +136,7 @@ pub fn bigo_engine_url(id string, q string, rss bool) string {
 			return bigo_bing_urls(q, rss)[0]
 		}
 		'google' {
-			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&pws=0&gws_rd=cr&sca_esv=1&adtest=on&adtest-useragent=SAMSUNG-GT-S5230&adtest=preview'
+			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&gbv=1&num=10'
 		}
 		'yandex' {
 			return 'https://yandex.com/search/?text=${encoded}&lang=en&lr=84&tmpl_version=releases&web=1&frame=1&searchid=3131712'
@@ -227,4 +227,5 @@ fn bigo_seed_cookies(jar &CookieJar) {
 	// Old generic Google consent cookie. If Google still returns a consent
 	// page, the engine reports consent required instead of following it.
 	jar.seed('google.com', 'CONSENT', 'YES+')
+	jar.seed('google.com', 'SOCS', 'CAI')
 }

@@ -25,6 +25,20 @@ fn test_bing_decode_url() {
 	assert bigo_bing_decode_url('https://www.bing.com/ck/a?u=bad') == 'https://www.bing.com/ck/a?u=bad'
 }
 
+fn test_bing_should_js_retry() {
+	assert bigo_bing_should_js_retry('<div class="b_no">There are no results</div>', 0)
+	assert bigo_bing_should_js_retry('<html><body>thin page</body></html>', 0)
+	assert !bigo_bing_should_js_retry('', 0)
+	assert !bigo_bing_should_js_retry('<li class="b_algo">x</li>', 1)
+	assert !bigo_bing_should_js_retry('challenge/verify', 0)
+}
+
+fn test_google_basic_url() {
+	url := bigo_engine_url('google', 'vlang', false)
+	assert url.contains('gbv=1')
+	assert url.contains('num=10')
+}
+
 fn test_google_enablejs() {
 	body := '<html><noscript><a href="/httpservice/retry/enablejs">here</a></noscript><a href="https://support.google.com/websearch">feedback</a></html>'
 	assert bigo_block_reason('google', body) == 'google requires JavaScript'
