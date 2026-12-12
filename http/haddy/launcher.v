@@ -37,6 +37,8 @@ pub mut:
 	bigo_proxy          string
 	bigo_proxy_disabled bool
 	bigo_github_token   string
+	bigo_serper_key     string
+	bigo_serpapi_key    string
 mut:
 	listeners map[string]&ListenerState
 	stats     &Stats             = unsafe { nil }
@@ -183,6 +185,8 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 			proxy_disabled:  l.bigo_proxy_disabled
 			timeout_seconds: 15
 			github_token:    l.bigo_github_token
+			serper_key:      l.bigo_serper_key
+			serpapi_key:     l.bigo_serpapi_key
 		}, inner))
 	} else {
 		l.stats_handler(listen, inner)

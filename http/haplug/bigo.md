@@ -48,6 +48,8 @@ summary line shows the slowest engine time and total downloaded bytes.
 --proxy <url>     proxy for outbound search requests
 --proxy off       ignore curl proxy environment variables
 --ghkey <token>   GitHub API token for the github engine (default: $GHKEY)
+--serperkey <key> Serper.dev key for the google fallback (default: $SERPER_API_KEY)
+--serpkey <key>   SerpApi key for the yandex fallback (default: $SERPAPI_KEY)
 --fpcheck         run the fingerprint batch and exit
 --noadm           disable /adm (default: enabled)
 ```
@@ -408,6 +410,30 @@ github    https://github.com/
 ```
 
 Scripts are not time-limited; only their size and count are capped.
+
+## API fallback
+
+When the scrape (including the direct-connect retry) returns no results, the
+google and yandex engines always try a third-party SERP API once. Without a
+key the provider rejects the call (`401`/`403`), which is merged into the
+error text; with a key it can return results.
+
+```text
+google  serper.dev    --serperkey  $SERPER_API_KEY
+yandex  serpapi.com   --serpkey    $SERPAPI_KEY
+```
+
+- Serper: `POST https://google.serper.dev/search`, header `X-API-KEY`,
+  JSON body `{"q": "<q>"}`, results in `organic[]`.
+- SerpApi: `GET https://serpapi.com/search.json?engine=yandex&q=<q>&api_key=<key>`,
+  results in `organic_results[]`.
+
+The engine heading marks API results with the same fallback flag, and the
+error text keeps both attempts:
+
+```text
+<scrape error>; api: <api error>
+```
 
 ## Fingerprint check
 

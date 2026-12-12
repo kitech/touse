@@ -364,12 +364,13 @@ fn bigo_bing_search(client &BigoClient, jar &CookieJar, q string, direct bool) B
 	return r
 }
 
-fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+fn bigo_google_search(client &BigoClient, jar &CookieJar, q string, direct bool) BigoEngineResult {
 	mut r := BigoEngineResult{
 		engine: 'google'
 		label:  'Google'
 	}
-	f := client.fetch(bigo_engine_url('google', q, false), jar) or {
+	f := bigo_engine_fetch(client, jar, bigo_engine_url('google', q, false), bigo_user_agent,
+		direct) or {
 		msg := err.msg()
 		r.err = if bigo_google_sorry(msg) { 'google sorry/captcha' } else { msg }
 		return r
@@ -392,7 +393,7 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 				} else {
 					bigo_engine_url('google', q, false)
 				}
-				f2 := client.fetch(retry_url, jar) or {
+				f2 := bigo_engine_fetch(client, jar, retry_url, bigo_user_agent, direct) or {
 					msg := err.msg()
 					if bigo_google_sorry(msg) {
 						r.err = '${reason}; qjs retry: google sorry/captcha'
@@ -444,8 +445,36 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 	return r
 }
 
+fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+	r := bigo_direct_fallback(client, jar, q, bigo_google_search)
+	if r.results.len > 0 {
+		return r
+	}
+	a := bigo_serper_search(client, jar, q)
+	if a.results.len > 0 {
+		mut out := a
+		out.fallback = true
+		return out
+	}
+	mut out := r
+	out.err = '${r.err}; api: ${a.err}'
+	return out
+}
+
 fn bigo_search_yandex(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
-	return bigo_direct_fallback(client, jar, q, bigo_yandex_search)
+	r := bigo_direct_fallback(client, jar, q, bigo_yandex_search)
+	if r.results.len > 0 {
+		return r
+	}
+	a := bigo_serpapi_yandex_search(client, jar, q)
+	if a.results.len > 0 {
+		mut out := a
+		out.fallback = true
+		return out
+	}
+	mut out := r
+	out.err = '${r.err}; api: ${a.err}'
+	return out
 }
 
 fn bigo_yandex_search(client &BigoClient, jar &CookieJar, q string, direct bool) BigoEngineResult {

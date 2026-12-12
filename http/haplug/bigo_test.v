@@ -39,6 +39,40 @@ fn test_google_basic_url() {
 	assert url.contains('num=10')
 }
 
+fn test_serper_request_body() {
+	assert bigo_serper_request_body('vlang') == '{"q":"vlang"}'
+}
+
+fn test_serpapi_search_url() {
+	u := bigo_serpapi_search_url('yandex', 'vlang', 'K')
+	assert u.starts_with('https://serpapi.com/search.json?')
+	assert u.contains('engine=yandex')
+	assert u.contains('q=vlang')
+	assert u.contains('api_key=K')
+}
+
+fn test_serper_parse() {
+	body := '{"organic":[{"title":"T1","link":"https://a.example/","snippet":"S1"},{"title":"T2","link":"https://b.example/","snippet":""}]}'
+	rs := bigo_parse_serper(body) or { panic(err) }
+	assert rs.len == 2
+	assert rs[0].title == 'T1'
+	assert rs[0].url == 'https://a.example/'
+	assert rs[0].snippet == 'S1'
+	assert rs[1].url == 'https://b.example/'
+}
+
+fn test_serpapi_parse() {
+	body := '{"organic_results":[{"title":"T1","link":"https://a.example/","snippet":"S1"}]}'
+	rs := bigo_parse_serpapi(body) or { panic(err) }
+	assert rs.len == 1
+	assert rs[0].url == 'https://a.example/'
+}
+
+fn test_serp_errors() {
+	assert (bigo_parse_serper('{"message":"Unauthorized"}') or { []BigoResult{} }).len == 0
+	assert (bigo_parse_serpapi('{"error":"Invalid API key"}') or { []BigoResult{} }).len == 0
+}
+
 fn test_google_enablejs() {
 	body := '<html><noscript><a href="/httpservice/retry/enablejs">here</a></noscript><a href="https://support.google.com/websearch">feedback</a></html>'
 	assert bigo_block_reason('google', body) == 'google requires JavaScript'

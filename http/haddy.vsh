@@ -24,6 +24,8 @@ Options:
       --proxy <url>      Proxy for /bigo upstream requests; "off" disables
                          curl proxy environment variables
       --ghkey <token>    GitHub API token for /bigo (default: \$GHKEY)
+      --serperkey <key>  Serper.dev key for the google fallback (default: \$SERPER_API_KEY)
+      --serpkey <key>    SerpApi key for the yandex fallback (default: \$SERPAPI_KEY)
       --fpcheck          Run the built-in browser fingerprint probes and exit
   -h, --help             Show this help
 
@@ -45,6 +47,8 @@ mut:
 	proxy        string
 	fpcheck      bool
 	github_token string
+	serper_key   string
+	serpapi_key  string
 }
 
 fn main() {
@@ -99,6 +103,14 @@ fn main() {
 	launcher.bigo_github_token = opts.github_token
 	if launcher.bigo_github_token == '' {
 		launcher.bigo_github_token = os.getenv('GHKEY').trim_space()
+	}
+	launcher.bigo_serper_key = opts.serper_key
+	if launcher.bigo_serper_key == '' {
+		launcher.bigo_serper_key = os.getenv('SERPER_API_KEY').trim_space()
+	}
+	launcher.bigo_serpapi_key = opts.serpapi_key
+	if launcher.bigo_serpapi_key == '' {
+		launcher.bigo_serpapi_key = os.getenv('SERPAPI_KEY').trim_space()
 	}
 	launcher.start() or { fail(err.msg()) }
 	for key in launcher.listens() {
@@ -203,7 +215,7 @@ fn parse_args(args []string) !CliOptions {
 			continue
 		}
 		if name !in ['-c', '--config', '-l', '--listen', '-t', '--token', '-r',
-			'--root', '--fm', '--proxy', '--ghkey'] {
+			'--root', '--fm', '--proxy', '--ghkey', '--serperkey', '--serpkey'] {
 			return error('unknown option "${name}" (try --help)')
 		}
 		mut value := inline_value
@@ -238,6 +250,12 @@ fn parse_args(args []string) !CliOptions {
 			}
 			'--ghkey' {
 				opts.github_token = value
+			}
+			'--serperkey' {
+				opts.serper_key = value
+			}
+			'--serpkey' {
+				opts.serpapi_key = value
 			}
 			else {}
 		}
