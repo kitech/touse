@@ -288,3 +288,70 @@ fn test_fp_report_text() {
 	assert text.contains('layers   tls 5/55')
 	assert text.contains('2.0 KB')
 }
+
+fn test_github_engine() {
+	assert bigo_engine_host('github') == 'github.com'
+	assert bigo_engine_label('github') == 'GitHub'
+	assert bigo_host_allowed('github', 'github.com')
+	assert !bigo_host_allowed('github', 'api.github.com')
+	url := bigo_engine_url('github', 'vlang', false)
+	assert url.starts_with('https://github.com/search?q=vlang')
+	assert url.contains('type=repositories')
+	assert bigo_normalize_engine('gh') == 'github'
+	assert bigo_normalize_engine('GitHub') == 'github'
+}
+
+fn test_github_api_fallback() {
+	assert bigo_github_api_fallback(429)
+	assert bigo_github_api_fallback(403)
+	assert bigo_github_api_fallback(500)
+	assert bigo_github_api_fallback(301)
+	assert !bigo_github_api_fallback(200)
+}
+
+fn test_github_parse_api() {
+	body := '{"total_count":2,"items":[{"full_name":"vlang/v","html_url":"https://github.com/vlang/v","description":"Simple, fast, safe"},{"full_name":"vlang/vscode-vlang","html_url":"","description":""}]}'
+	rs := bigo_parse_github_api(body) or { panic(err) }
+	assert rs.len == 2
+	assert rs[0].title == 'vlang/v'
+	assert rs[0].url == 'https://github.com/vlang/v'
+	assert rs[0].snippet == 'Simple, fast, safe'
+	assert rs[0].source == 'github.com'
+	assert rs[1].url == 'https://github.com/vlang/vscode-vlang'
+}
+
+fn test_github_parse_embedded() {
+	text := '{"payload":{"blackbirdSearchRoute":{"results":[{"hl_name":"vlang/vscode-<em>vlang</em>","hl_trunc_description":"V <em>language</em> extension","repo":{"repository":{"name":"vscode-vlang","owner_login":"vlang"}}}]}}}'
+	rs := bigo_parse_github_embedded(text) or { panic(err) }
+	assert rs.len == 1
+	assert rs[0].title == 'vlang/vscode-vlang'
+	assert rs[0].url == 'https://github.com/vlang/vscode-vlang'
+	assert rs[0].snippet == 'V language extension'
+}
+
+fn test_github_extract_embedded() {
+	body := '<div><script type="application/json" data-target="react-app.embeddedData">{"payload":{"blackbirdSearchRoute":{"results":[]}}}</script></div>'
+	text := bigo_github_extract_embedded(body) or { panic('embedded json not found') }
+	assert text.starts_with('{"payload"')
+	assert (bigo_github_extract_embedded('<html></html>') or { '' }) == ''
+}
+
+fn test_github_parse_web_prefers_embedded() {
+	state := new_bigo_html_state()
+	body := '<script data-target="react-app.embeddedData">{"payload":{"blackbirdSearchRoute":{"results":[{"hl_name":"vlang/v","hl_trunc_description":"desc","repo":{"repository":{"name":"v","owner_login":"vlang"}}}]}}}</script>'
+	rs := bigo_parse_github_web(body, state) or { panic(err) }
+	assert rs.len == 1
+	assert rs[0].url == 'https://github.com/vlang/v'
+}
+
+fn test_github_parse_html() {
+	state := new_bigo_html_state()
+	if !state.available() {
+		return
+	}
+	body := '<div data-testid="results-list"><h3><div class="search-title title__x"><a href="/vlang/vscode-vlang">vlang/vscode-<em>vlang</em></a></div></h3></div>'
+	rs := bigo_parse_github_html(body, state) or { panic(err) }
+	assert rs.len == 1
+	assert rs[0].title == 'vlang/vscode-vlang'
+	assert rs[0].url == 'https://github.com/vlang/vscode-vlang'
+}

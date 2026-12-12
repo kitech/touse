@@ -138,6 +138,7 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 		'yandex' { bigo_search_yandex(client, jar, q) }
 		'ddg' { bigo_search_ddg(client, jar, q) }
 		'brave' { bigo_search_brave(client, jar, q) }
+		'github' { bigo_search_github(client, jar, q) }
 		else {
 			BigoEngineResult{
 				engine: engine

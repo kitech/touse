@@ -59,6 +59,11 @@ pub fn bigo_engine_list() []BigoEngine {
 			label: 'Brave'
 			host:  'search.brave.com'
 		},
+		BigoEngine{
+			id:    'github'
+			label: 'GitHub'
+			host:  'github.com'
+		},
 	]
 }
 
@@ -119,6 +124,9 @@ pub fn bigo_engine_url(id string, q string, rss bool) string {
 		'brave' {
 			return 'https://search.brave.com/search?q=${encoded}&source=web'
 		}
+		'github' {
+			return 'https://github.com/search?q=${encoded}&type=repositories'
+		}
 		else {
 			return ''
 		}
@@ -145,6 +153,9 @@ pub fn bigo_host_allowed(id string, host string) bool {
 		'brave' {
 			return h == 'search.brave.com'
 		}
+		'github' {
+			return h == 'github.com'
+		}
 		else {
 			return false
 		}
@@ -168,6 +179,9 @@ pub fn bigo_normalize_engine(id string) string {
 		}
 		'brave', 'br' {
 			return 'brave'
+		}
+		'github', 'gh' {
+			return 'github'
 		}
 		else {
 			return ''

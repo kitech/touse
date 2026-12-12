@@ -36,6 +36,7 @@ pub mut:
 	bigo_enabled        bool = true
 	bigo_proxy          string
 	bigo_proxy_disabled bool
+	bigo_github_token   string
 mut:
 	listeners map[string]&ListenerState
 	stats     &Stats             = unsafe { nil }
@@ -180,7 +181,8 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 		l.stats_handler(listen, haplug.handler(haplug.BigoOptions{
 			proxy:           l.bigo_proxy
 			proxy_disabled:  l.bigo_proxy_disabled
-			timeout_seconds: 10
+			timeout_seconds: 15
+			github_token:    l.bigo_github_token
 		}, inner))
 	} else {
 		l.stats_handler(listen, inner)

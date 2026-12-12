@@ -17,9 +17,10 @@ const bigo_max_body = 2 * 1024 * 1024
 // BigoOptions controls outbound search requests only.
 pub struct BigoOptions {
 pub:
-	proxy          string
-	proxy_disabled bool
-	timeout_seconds int = 10
+	proxy           string
+	proxy_disabled  bool
+	timeout_seconds int = 15
+	github_token    string
 }
 
 struct BigoFetch {
@@ -40,7 +41,7 @@ mut:
 fn new_bigo_client(opts BigoOptions) &BigoClient {
 	mut o := opts
 	if o.timeout_seconds <= 0 {
-		o.timeout_seconds = 10
+		o.timeout_seconds = 15
 	}
 	return &BigoClient{
 		opts:    o
@@ -120,9 +121,9 @@ fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 }
 
 fn (c &BigoClient) set_curl_options(u &curlv.Curl) {
-	timeout := if c.opts.timeout_seconds > 0 { c.opts.timeout_seconds } else { 10 }
+	timeout := if c.opts.timeout_seconds > 0 { c.opts.timeout_seconds } else { 15 }
 	C.curl_easy_setopt(u.ch, C.CURLOPT_TIMEOUT, voidptr(timeout))
-	C.curl_easy_setopt(u.ch, C.CURLOPT_CONNECTTIMEOUT, voidptr(5))
+	C.curl_easy_setopt(u.ch, C.CURLOPT_CONNECTTIMEOUT, voidptr(8))
 	C.curl_easy_setopt(u.ch, C.CURLOPT_ACCEPT_ENCODING, voidptr(''.str))
 	if c.opts.proxy_disabled {
 		// An explicit empty proxy disables libcurl's environment lookup.

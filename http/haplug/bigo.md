@@ -19,7 +19,7 @@ The form uses GET:
 
 ```text
 q             search text
-engine        bing, google, yandex, ddg (repeatable)
+engine        bing, google, yandex, ddg, brave, github (repeatable)
 mode          selected or all
 ```
 
@@ -40,6 +40,7 @@ and total downloaded bytes.
 --nobigo          disable /bigo (default: enabled)
 --proxy <url>     proxy for outbound search requests
 --proxy off       ignore curl proxy environment variables
+--ghkey <token>   GitHub API token for the github engine (default: $GHKEY)
 --fpcheck         run the fingerprint batch and exit
 --noadm           disable /adm (default: enabled)
 ```
@@ -55,10 +56,14 @@ HTTPS_PROXY
 all_proxy
 ALL_PROXY
 no_proxy / NO_PROXY
+GHKEY             GitHub API token for the github engine (optional)
 ```
 
 `http_proxy` is only used for http:// URLs by libcurl, so it is not the primary
 setting for these HTTPS search endpoints.
+
+`GHKEY` is read only by the GitHub engine. The value is sent to
+`api.github.com` only, never logged and never stored.
 
 ## Engine policy
 
@@ -71,6 +76,7 @@ Only English main-site endpoints are used. Country redirects are rejected.
 | Yandex | `https://yandex.com/search/` |
 | DuckDuckGo | `https://html.duckduckgo.com/html/` |
 | Brave | `https://search.brave.com/search` |
+| GitHub | `https://github.com/search` |
 
 ### Bing
 
@@ -216,6 +222,45 @@ Brave result links are kept as Brave's `/go/v1/...` redirect URLs under
 `search.brave.com`. bigo does not follow them server-side; clicking a result
 lets Brave redirect to the target. The `cite.snippet-url` text is shown as the
 source label.
+
+### GitHub
+
+API path, used only when a token is available:
+
+```text
+https://api.github.com/search/repositories?q=<q>&per_page=10
+```
+
+The token comes from `--ghkey` or `$GHKEY`. It is sent to `api.github.com`
+only; it is not logged and not stored.
+
+Public search page, used when there is no token or when the API fails:
+
+```text
+https://github.com/search?q=<q>&type=repositories
+```
+
+The engine falls back to the page for `429`, `403`, `5xx`, a request error, or
+an unparsable API body, and the heading shows `HTML fallback`. A successful API
+call with zero items is reported as `no results` without a second request.
+
+The page is parsed from the embedded JSON first:
+
+```text
+<script data-target="react-app.embeddedData">
+payload.blackbirdSearchRoute.results[]
+repo.repository.owner_login
+repo.repository.name
+hl_trunc_description
+```
+
+`<em>` highlight tags are stripped from `hl_name` and the description. If the
+embedded JSON is missing or invalid, bigo falls back to anchors inside
+`search-title` blocks. Results are normalized to `owner/name`, and the URL is
+`https://github.com/owner/name`.
+
+Each search creates and frees its own `touse/github` client, because the
+library allows one thread per client.
 
 ## Redirect policy
 
@@ -375,6 +420,10 @@ Command line fingerprint check:
 - DuckDuckGo may return 202 anomaly pages.
 - Brave may rate-limit or require verification; result links go through
   `search.brave.com`.
+- GitHub search API is rate limited (30 requests/minute with a token); the
+  engine falls back to the public page when it is exhausted.
+- The GitHub web fallback depends on the `react-app.embeddedData` payload; if
+  GitHub renames it, only the `search-title` link fallback remains.
 - Google and Yandex have no reliable keyless web-result API; official APIs
   require keys and are paid or restricted.
 - The fingerprint probes are third-party services and only run in `--fpcheck`.

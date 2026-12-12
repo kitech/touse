@@ -23,6 +23,7 @@ Options:
       --nobigo           Disable the /bigo search page (default: enabled)
       --proxy <url>      Proxy for /bigo upstream requests; "off" disables
                          curl proxy environment variables
+      --ghkey <token>    GitHub API token for /bigo (default: \$GHKEY)
       --fpcheck          Run the built-in browser fingerprint probes and exit
   -h, --help             Show this help
 
@@ -34,15 +35,16 @@ Without a config file haddy starts one site on 127.0.0.1:8080 that answers
 // CliOptions is the parsed command line.
 struct CliOptions {
 mut:
-	config_path string
-	listen      string
-	noadm       bool
-	token       string
-	root        string
-	fm          string
-	nobigo      bool
-	proxy       string
-	fpcheck     bool
+	config_path  string
+	listen       string
+	noadm        bool
+	token        string
+	root         string
+	fm           string
+	nobigo       bool
+	proxy        string
+	fpcheck      bool
+	github_token string
 }
 
 fn main() {
@@ -94,6 +96,10 @@ fn main() {
 			launcher.bigo_proxy = opts.proxy
 		}
 	}
+	launcher.bigo_github_token = opts.github_token
+	if launcher.bigo_github_token == '' {
+		launcher.bigo_github_token = os.getenv('GHKEY').trim_space()
+	}
 	launcher.start() or { fail(err.msg()) }
 	for key in launcher.listens() {
 		port := launcher.port(key) or { 0 }
@@ -110,6 +116,11 @@ fn main() {
 		} else {
 			println('haddy: bigo proxy ${haplug.mask_proxy(proxy)}')
 		}
+		if launcher.bigo_github_token != '' {
+			println('haddy: bigo github api enabled')
+		} else {
+			println('haddy: bigo github web only (no token)')
+		}
 	}
 	println('haddy: ready (Ctrl+C to stop)')
 	for {
@@ -121,7 +132,7 @@ fn main() {
 // launcher or the web handler: probe, print, exit.
 fn run_fp_check(opts CliOptions) ! {
 	mut fp_opts := haplug.BigoOptions{
-		timeout_seconds: 10
+		timeout_seconds: 15
 	}
 	if opts.proxy != '' {
 		if opts.proxy.to_lower() == 'off' {
@@ -192,7 +203,7 @@ fn parse_args(args []string) !CliOptions {
 			continue
 		}
 		if name !in ['-c', '--config', '-l', '--listen', '-t', '--token', '-r',
-			'--root', '--fm', '--proxy'] {
+			'--root', '--fm', '--proxy', '--ghkey'] {
 			return error('unknown option "${name}" (try --help)')
 		}
 		mut value := inline_value
@@ -224,6 +235,9 @@ fn parse_args(args []string) !CliOptions {
 			}
 			'--proxy' {
 				opts.proxy = value
+			}
+			'--ghkey' {
+				opts.github_token = value
 			}
 			else {}
 		}

@@ -1,11 +1,21 @@
 module github
 
-#flag -I@DIR/ -fPIC -lcurl
+$if curlfp? {
+	#flag -I@DIR/ -fPIC -lcurl-impersonate
+} $else {
+	#flag -I@DIR/ -fPIC -lcurl
+}
 #flag @DIR/github.c
 #include <curl/curl.h>
 #include "@DIR/github.h"
 
-fn C.curl_easy_setopt(curl voidptr, option int, ...) int
+// 注意：不要在这里声明 C.curl_easy_setopt 的 C 可变参数版本。
+// V 对同名 C 函数全程序只保留一份类型，后注册的会覆盖先注册的；写成
+// `...` 会把第三个参数收敛成 int，导致 vcp/curlv、touse/webapi、
+// touse/http/haplug 里按固定 voidptr 签名调用的代码全部报错。
+// github.c 自身的 curl_easy_setopt 调用是 C 代码，不依赖这个 V 绑定；
+// 若 V 侧确实需要调用它，正确写法是：
+// fn C.curl_easy_setopt(curl voidptr, option int, value voidptr) int
 fn C.curl_easy_perform(curl voidptr) int
 fn C.curl_easy_strerror(code int) &char
 
