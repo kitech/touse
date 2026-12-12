@@ -12,6 +12,7 @@ fn C.curl_easy_setopt(handle voidptr, option int, value voidptr) int
 
 const bigo_user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
 const bigo_bing_netsurf_user_agent = 'Mozilla/5.0 (Arch Linux; X11; Linux) NetSurf/3.11'
+const bigo_chrome_accept = 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7'
 const bigo_max_body = 2 * 1024 * 1024
 
 // BigoOptions controls outbound search requests only.
@@ -66,7 +67,10 @@ fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
 	return c.fetch_ua(url, jar, bigo_user_agent)
 }
 
-fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
+// fetch_raw performs the request and returns status, headers and body without
+// applying any status policy. Engines that handle rate limiting themselves
+// (brave) use it; everything else uses fetch_ua.
+fn (c &BigoClient) fetch_raw(url string, jar &CookieJar, ua string) !BigoFetch {
 	c.ensure_init()
 	mut u := curlv.new()
 	defer {
@@ -75,8 +79,16 @@ fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 	u.impersonate(curlv.ImpersonateTarget.chrome131)
 	u.url(url)
 	u.useragent(ua)
-	u.header('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+	u.header('Accept', bigo_chrome_accept)
 	u.header('Accept-Language', 'en-US,en;q=0.9')
+	u.header('Upgrade-Insecure-Requests', '1')
+	u.header('Sec-Fetch-Site', 'none')
+	u.header('Sec-Fetch-Mode', 'navigate')
+	u.header('Sec-Fetch-User', '?1')
+	u.header('Sec-Fetch-Dest', 'document')
+	u.header('sec-ch-ua', '"Chromium";v="131", "Not_A Brand";v="24"')
+	u.header('sec-ch-ua-mobile', '?0')
+	u.header('sec-ch-ua-platform', '"Windows"')
 	ck := jar.header(bigo_url_host(url))
 	if ck != '' {
 		u.cookie(ck)
@@ -84,48 +96,45 @@ fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 	c.set_curl_options(u)
 	res := u.get() or { return error('request failed: ${err.msg()}') }
 	jar.update(bigo_url_host(url), res.headers)
-	if res.stcode >= 300 && res.stcode < 400 {
-		loc := bigo_header_value(res.headers, 'location') or { '' }
-		if loc != '' {
-			return error('redirect blocked (${res.stcode}) -> ${loc}')
-		}
-		return error('redirect blocked (${res.stcode})')
-	}
-	if res.stcode == 403 || res.stcode == 429 {
-		return error('rate limited (${res.stcode})')
-	}
-	if res.stcode == 202 {
-		return BigoFetch{
-			status:  202
-			body:    res.data
-			headers: res.headers
-			bytes:   res.data.len
-		}
-	}
-	if res.stcode != 200 {
-		return error('http ${res.stcode}')
-	}
-	if res.data.len == 0 {
-		return error('empty response')
-	}
 	body := if res.data.len > bigo_max_body {
 		res.data[..bigo_max_body]
 	} else {
 		res.data
 	}
 	return BigoFetch{
-		status:  200
+		status:  res.stcode
 		body:    body
 		headers: res.headers
 		bytes:   res.data.len
 	}
 }
 
+fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
+	f := c.fetch_raw(url, jar, ua)!
+	if f.status >= 300 && f.status < 400 {
+		loc := bigo_header_value(f.headers, 'location') or { '' }
+		if loc != '' {
+			return error('redirect blocked (${f.status}) -> ${loc}')
+		}
+		return error('redirect blocked (${f.status})')
+	}
+	if f.status == 403 || f.status == 429 {
+		return error('rate limited (${f.status})')
+	}
+	if f.status != 200 && f.status != 202 {
+		return error('http ${f.status}')
+	}
+	if f.status == 200 && f.body.len == 0 {
+		return error('empty response')
+	}
+	return f
+}
+
 fn (c &BigoClient) set_curl_options(u &curlv.Curl) {
 	timeout := if c.opts.timeout_seconds > 0 { c.opts.timeout_seconds } else { 15 }
 	C.curl_easy_setopt(u.ch, C.CURLOPT_TIMEOUT, voidptr(timeout))
 	C.curl_easy_setopt(u.ch, C.CURLOPT_CONNECTTIMEOUT, voidptr(8))
-	C.curl_easy_setopt(u.ch, C.CURLOPT_ACCEPT_ENCODING, voidptr(''.str))
+	C.curl_easy_setopt(u.ch, C.CURLOPT_ACCEPT_ENCODING, voidptr('gzip, deflate, br'.str))
 	if c.opts.proxy_disabled {
 		// An explicit empty proxy disables libcurl's environment lookup.
 		C.curl_easy_setopt(u.ch, C.CURLOPT_PROXY, voidptr(''.str))
@@ -146,6 +155,29 @@ fn bigo_header_value(headers []string, name string) ?string {
 		}
 	}
 	return none
+}
+
+// bigo_retry_after picks a bounded wait from rate limit headers. Retry-After
+// is seconds; X-RateLimit-Reset may be an epoch, so the result is capped.
+fn bigo_retry_after(headers []string, fallback int) int {
+	mut n := 0
+	for name in ['retry-after', 'x-ratelimit-reset'] {
+		v := bigo_header_value(headers, name) or { '' }
+		if v.trim_space().int() > 0 {
+			n = v.trim_space().int()
+			break
+		}
+	}
+	if n <= 0 {
+		n = fallback
+	}
+	if n < 1 {
+		n = 1
+	}
+	if n > 5 {
+		n = 5
+	}
+	return n
 }
 
 fn bigo_url_scheme(u string) string {

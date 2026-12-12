@@ -55,6 +55,15 @@ h1 {
 	margin-right: .4em;
 }
 
+.bigo-form .bigo-btn {
+	display: inline-block;
+	border: 1px solid #999;
+	background: #eee;
+	padding: .1em .5em;
+	margin-right: .4em;
+	cursor: pointer;
+}
+
 .bigo-engine {
 	border-top: 1px solid #ccc;
 	margin-top: 1.2em;

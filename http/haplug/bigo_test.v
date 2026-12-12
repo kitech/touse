@@ -356,6 +356,30 @@ fn test_github_parse_html() {
 	assert rs[0].url == 'https://github.com/vlang/vscode-vlang'
 }
 
+fn test_retry_after() {
+	assert bigo_retry_after(['Retry-After: 3'], 2) == 3
+	assert bigo_retry_after(['retry-after: 99'], 2) == 5
+	assert bigo_retry_after(['X-RateLimit-Reset: 1700000000'], 2) == 5
+	assert bigo_retry_after([], 2) == 2
+	assert bigo_retry_after(['Retry-After: x'], 1) == 1
+}
+
+fn test_mode_none() {
+	q := bigo_parse_query('q=vlang&mode=none')
+	assert q.none
+	assert bigo_selected_engines(q).len == 0
+	qa := bigo_parse_query('q=vlang&mode=all')
+	assert qa.all
+	assert bigo_selected_engines(qa).len == bigo_engine_ids().len
+}
+
+fn test_page_inlines_script() {
+	page := bigo_render_page(BigoQuery{}, [], '')
+	assert page.contains('bigoDetect')
+	assert !page.contains('/bigo/static/bigo.js')
+	assert bigo_html.contains('[js:off]')
+}
+
 fn test_ddg_lite_engine() {
 	assert bigo_engine_host('ddg-lite') == 'lite.duckduckgo.com'
 	assert bigo_engine_label('ddg-lite') == 'DuckDuckGo Lite'
@@ -385,4 +409,24 @@ fn test_ddg_lite_html() {
 	assert rs[0].title == 'V - The V Language'
 	assert rs[0].url == 'https://vlang.io/'
 	assert rs[0].snippet == 'V is a simple, fast, safe language.'
+}
+
+fn test_form_engine_toggle_script() {
+	html := bigo_render_form(BigoQuery{})
+	assert html.contains('var bigoEngineIds = [')
+	for id in bigo_engine_ids() {
+		assert html.contains("'${id}'")
+	}
+	assert html.contains('id="bigo-check-all"')
+	assert html.contains('id="bigo-check-none"')
+	assert html.contains('action="/bigo"')
+	assert html.contains('value="all" id="bigo-check-all"')
+	assert html.contains('value="none" id="bigo-check-none"')
+	assert !html.contains('id="bigo-status"')
+	assert bigo_js.contains('bigoDetect')
+	assert bigo_js.contains('bigoShowDetect')
+	assert bigo_js.contains('bigo-detect')
+	assert bigo_js.contains("'js:on'")
+	assert bigo_html.contains('id="bigo-detect"')
+	assert !bigo_js.contains("getElementsByTagName('input')")
 }

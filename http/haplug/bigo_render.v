@@ -5,6 +5,9 @@ const bigo_css = $embed_file('bigo.css').to_string()
 const bigo_js = $embed_file('bigo.js').to_string()
 
 fn bigo_selected_engines(q BigoQuery) []string {
+	if q.none {
+		return []
+	}
 	if q.all {
 		return bigo_engine_ids()
 	}
@@ -29,6 +32,7 @@ fn bigo_render_page(query BigoQuery, results []BigoEngineResult, message string)
 	}
 	content += '<p class="bigo-footer">Results are fetched from public search pages. '
 	content += 'No API keys, no accounts, no persistent cookies.</p>'
+	content += '<script type="text/javascript">\n' + bigo_js + '\n</script>'
 	mut out := bigo_html
 	out = out.replace('<!--BIGO_CONTENT-->', content)
 	return out
@@ -49,9 +53,21 @@ fn bigo_render_form(q BigoQuery) string {
 		out += '${bigo_html_escape(e.label)}</label> '
 	}
 	out += '</fieldset>'
-	out += '<p><button type="button" id="bigo-check-all">Check all</button>'
-	out += '<button type="button" id="bigo-check-none">Clear</button>'
-	out += '<span class="bigo-meta">JavaScript is optional; these buttons are a convenience only.</span></p>'
+	out += '</form>'
+	mut ids := []string{}
+	for e in bigo_engine_list() {
+		ids << "'${e.id}'"
+	}
+	out += '<script type="text/javascript">var bigoEngineIds = [${ids.join(',')}];</script>'
+	// A separate form keeps the toggle buttons out of the search form; the
+	// page reloads with the new selection, which is what NetSurf can do.
+	out += '<form class="bigo-form" method="get" action="/bigo">'
+	if q.q != '' {
+		out += '<input type="hidden" name="q" value="${bigo_html_escape(q.q)}">'
+	}
+	out += '<p><button type="submit" name="mode" value="all" id="bigo-check-all">Check all</button>'
+	out += '<button type="submit" name="mode" value="none" id="bigo-check-none">Clear</button>'
+	out += '<span class="bigo-meta">Selecting reloads the page with the new state.</span></p>'
 	out += '</form>'
 	return out
 }

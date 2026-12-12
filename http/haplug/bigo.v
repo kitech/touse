@@ -7,6 +7,7 @@ struct BigoQuery {
 	q        string
 	engines  []string
 	all      bool
+	none     bool
 	too_long bool
 }
 
@@ -102,6 +103,7 @@ fn bigo_parse_query(raw string) BigoQuery {
 		q:        q
 		engines:  engines
 		all:      mode == 'all' || mode == '1' || mode == 'true'
+		none:     mode == 'none'
 		too_long: q.len > 512
 	}
 }
@@ -182,28 +184,44 @@ fn bigo_fetch_bing_ua(client &BigoClient, jar &CookieJar, q string, rss bool, ua
 }
 
 fn bigo_bing_try_html(client &BigoClient, jar &CookieJar, q string, ua string) ([]BigoResult, BigoFetch, string) {
-	html, html_ferr := bigo_fetch_bing_ua(client, jar, q, false, ua)
-	if html_ferr != '' {
-		return []BigoResult{}, html, 'html: ${html_ferr}'
+	mut last := BigoFetch{}
+	mut last_err := 'html: no attempt'
+	// www2.bing.com often serves the no-results template while www.bing.com
+	// still answers, so every allowed host is tried before giving up.
+	for url in bigo_bing_urls(q, false) {
+		if !bigo_host_allowed('bing', bigo_url_host(url)) {
+			last_err = 'html: host not allowed: ${bigo_url_host(url)}'
+			continue
+		}
+		html := client.fetch_ua(url, jar, ua) or {
+			last_err = 'html: ${err.msg()}'
+			continue
+		}
+		last = html
+		if html.status == 202 {
+			last_err = 'html: challenge required (202)'
+			continue
+		}
+		reason := bigo_block_reason('bing', html.body)
+		if reason != '' {
+			last_err = 'html: ${reason}'
+			continue
+		}
+		if bigo_bing_challenge(html.body) {
+			last_err = 'html: bing challenge required'
+			continue
+		}
+		results := bigo_parse_bing_html(html.body, client.html) or { []BigoResult{} }
+		if results.len > 0 {
+			return results, html, ''
+		}
+		if bigo_bing_no_results(html.body) {
+			last_err = 'html: no results'
+			continue
+		}
+		last_err = 'html: no result container'
 	}
-	if html.status == 202 {
-		return []BigoResult{}, html, 'html: challenge required (202)'
-	}
-	reason := bigo_block_reason('bing', html.body)
-	if reason != '' {
-		return []BigoResult{}, html, 'html: ${reason}'
-	}
-	if bigo_bing_challenge(html.body) {
-		return []BigoResult{}, html, 'html: bing challenge required'
-	}
-	results := bigo_parse_bing_html(html.body, client.html) or { []BigoResult{} }
-	if results.len > 0 {
-		return results, html, ''
-	}
-	if bigo_bing_no_results(html.body) {
-		return []BigoResult{}, html, 'html: no results'
-	}
-	return []BigoResult{}, html, 'html: no result container'
+	return []BigoResult{}, last, last_err
 }
 
 fn bigo_search_bing(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
@@ -417,13 +435,38 @@ fn bigo_search_brave(client &BigoClient, jar &CookieJar, q string) BigoEngineRes
 		engine: 'brave'
 		label:  'Brave'
 	}
-	f := client.fetch(bigo_engine_url('brave', q, false), jar) or {
+	// Warm up session cookies; a failure here must not fail the search.
+	if warm := client.fetch_raw('https://search.brave.com/', jar, bigo_user_agent) {
+		r.bytes += warm.bytes
+	}
+	mut f := client.fetch_raw(bigo_engine_url('brave', q, false), jar, bigo_user_agent) or {
 		r.err = err.msg()
 		return r
 	}
-	r.bytes = f.bytes
+	r.bytes += f.bytes
+	if f.status == 429 {
+		wait := bigo_retry_after(f.headers, 2)
+		time.sleep(wait * time.second)
+		f = client.fetch_raw(bigo_engine_url('brave', q, false), jar, bigo_user_agent) or {
+			r.err = 'rate limited (429); ${err.msg()}'
+			return r
+		}
+		r.bytes += f.bytes
+		if f.status == 429 {
+			r.err = 'rate limited (429), retried once'
+			return r
+		}
+	}
 	if f.status == 202 {
 		r.err = 'challenge required (202)'
+		return r
+	}
+	if f.status == 403 {
+		r.err = 'rate limited (403)'
+		return r
+	}
+	if f.status != 200 {
+		r.err = 'http ${f.status}'
 		return r
 	}
 	results := bigo_parse_brave_html(f.body, client.html) or { []BigoResult{} }

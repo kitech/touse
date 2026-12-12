@@ -20,8 +20,14 @@ The form uses GET:
 ```text
 q             search text
 engine        bing, google, yandex, ddg, ddg-lite, brave, github (repeatable)
-mode          selected or all
+mode          selected, all, or none (none only on the form page)
 ```
+
+Check all and Clear are submit buttons in their own form: `mode=all` checks
+every engine and `mode=none` clears them, and the page reloads with the new
+state. The heading line shows a JS feature probe such as
+`[js:on gid:1 tag:1 ael:1 oc:1 chk:1 ih:1 json:1]`; `[js:off]` means
+JavaScript is disabled.
 
 `/bigo` is public. It is not protected by the admin token. Requests are counted
 by the normal `/adm/status` statistics because the wrapper chain is:
@@ -106,7 +112,9 @@ RSS results are returned immediately. HTML is only tried when RSS fails or
 returns zero items. Bing needs `form=QBRE` to return its normal result page;
 without it Bing may serve a no-results template. A Bing HTML page containing
 `There are no results` or `class="b_no"` is reported as `no results`, but only
-when no `class="b_algo"` result block is present.
+when no `class="b_algo"` result block is present. Both HTML hosts are tried in
+order (`www2.bing.com`, then `www.bing.com`), because one host may serve the
+no-results template while the other still answers.
 
 If `li.b_algo` is missing but `#b_results` contains `li > h2 > a` blocks, bigo
 uses that structural fallback to handle Bing class renames. Challenge markers
@@ -250,6 +258,13 @@ Brave result links are kept as Brave's `/go/v1/...` redirect URLs under
 `search.brave.com`. bigo does not follow them server-side; clicking a result
 lets Brave redirect to the target. The `cite.snippet-url` text is shown as the
 source label.
+
+Brave rate-limits by client IP and answers `429` with a captcha page. bigo
+first fetches the `search.brave.com` home page so the search carries session
+cookies, then on `429` waits for a bounded `Retry-After` (or
+`X-RateLimit-Reset`) delay and retries once. A second `429` is reported as
+`rate limited (429), retried once`; header or user agent changes do not help
+with this limit.
 
 ### GitHub
 
