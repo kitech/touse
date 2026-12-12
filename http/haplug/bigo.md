@@ -365,6 +365,9 @@ Chrome 154      t13d1517h2_8daaf6152771_cb7bf5808d99
 HTTP/2          1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
 ```
 
+With `-d curlfp`, the `chrome131` profile of the bundled curl-impersonate
+emits `t13d1516h2_8daaf6152771_02713d6af862`.
+
 Chrome changes its extension hash between builds, so a newer build can lose the
 15 extension points; the cipher hash and HTTP/2 values are stable across the
 listed range.

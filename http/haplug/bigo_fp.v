@@ -13,9 +13,11 @@ pub const bigo_fp_urls = [
 
 // bigo_fp_chrome_* are reference values for the browser profile claimed by
 // bigo_user_agent (Chrome/Chromium). Cipher hashes are stable across recent
-// builds; extension hashes change per build, so known values are listed.
+// builds; extension hashes change per build, so known values are listed. The
+// last extension hash is what touse/curlv's curl-impersonate chrome131 profile
+// emits.
 const bigo_fp_chrome_ja4_ciphers = ['8daaf6152771']
-const bigo_fp_chrome_ja4_exts = ['b1ff8ab2d16f', 'd8a2da3f94cd', 'cb7bf5808d99', '806a8c22fdea']
+const bigo_fp_chrome_ja4_exts = ['b1ff8ab2d16f', 'd8a2da3f94cd', 'cb7bf5808d99', '806a8c22fdea', '02713d6af862']
 const bigo_fp_chrome_http2 = '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
 
 // Score weights. TLS is the hardest layer to spoof and dominates; HTTP/2 is the

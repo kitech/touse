@@ -72,6 +72,7 @@ fn (c &BigoClient) fetch_ua(url string, jar &CookieJar, ua string) !BigoFetch {
 	defer {
 		u.closews()
 	}
+	u.impersonate(curlv.ImpersonateTarget.chrome131)
 	u.url(url)
 	u.useragent(ua)
 	u.header('Accept', 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
