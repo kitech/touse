@@ -207,6 +207,8 @@ fn action_opts() map[string][]string {
 		'get':           ['verbose', 'quiet', 'dev', 'exact', 'update', 'global_', 'yes', 'env']
 		'remove':        ['verbose', 'quiet', 'env']
 		'search':        ['verbose', 'quiet']
+		'vet':           ['verbose', 'quiet']
+		'fix':           ['verbose', 'quiet']
 	}
 }
 
@@ -613,6 +615,117 @@ fn kind_label(k ProjectKind) string {
 		.exe { 'exe' }
 		.lib { 'lib' }
 		.unknown { 'unknown' }
+	}
+}
+
+struct DepsInfo {
+	manager   string
+	manifests []string
+}
+
+fn existing_manifests(dir string, names []string) []string {
+	mut out := []string{}
+	for n in names {
+		if os.exists(os.join_path(dir, n)) {
+			out << n
+		}
+	}
+	return out
+}
+
+fn detect_deps(lang string, dir string) DepsInfo {
+	return match lang {
+		'rust' {
+			DepsInfo{
+				manager:   'cargo'
+				manifests: existing_manifests(dir, ['Cargo.toml', 'Cargo.lock'])
+			}
+		}
+		'go' {
+			DepsInfo{
+				manager:   'go modules'
+				manifests: existing_manifests(dir, ['go.mod', 'go.sum'])
+			}
+		}
+		'node' {
+			DepsInfo{
+				manager:   node_pm(dir)
+				manifests: existing_manifests(dir, ['package.json', 'package-lock.json',
+					'pnpm-lock.yaml', 'yarn.lock'])
+			}
+		}
+		'python' {
+			pm, _ := py_pm(dir)
+			DepsInfo{
+				manager:   pm
+				manifests: existing_manifests(dir, ['pyproject.toml', 'requirements.txt',
+					'poetry.lock', 'Pipfile', 'uv.lock', 'pdm.lock'])
+			}
+		}
+		'java-maven' {
+			DepsInfo{
+				manager:   'maven'
+				manifests: existing_manifests(dir, ['pom.xml'])
+			}
+		}
+		'java-gradle' {
+			DepsInfo{
+				manager:   gradle_bin(dir)
+				manifests: existing_manifests(dir, ['build.gradle', 'build.gradle.kts',
+					'gradlew', 'settings.gradle'])
+			}
+		}
+		'dotnet' {
+			mut ms := []string{}
+			for f in os.ls(dir) or { []string{} } {
+				if f.ends_with('.csproj') || f.ends_with('.sln') {
+					ms << f
+				}
+			}
+			DepsInfo{
+				manager:   'dotnet'
+				manifests: ms
+			}
+		}
+		'ruby' {
+			DepsInfo{
+				manager:   'bundler'
+				manifests: existing_manifests(dir, ['Gemfile', 'Gemfile.lock'])
+			}
+		}
+		'php' {
+			DepsInfo{
+				manager:   'composer'
+				manifests: existing_manifests(dir, ['composer.json', 'composer.lock'])
+			}
+		}
+		'cmake' {
+			DepsInfo{
+				manager:   'system'
+				manifests: existing_manifests(dir, ['CMakeLists.txt'])
+			}
+		}
+		'make' {
+			DepsInfo{
+				manager:   'none'
+				manifests: existing_manifests(dir, ['Makefile', 'GNUmakefile', 'makefile'])
+			}
+		}
+		'v' {
+			DepsInfo{
+				manager:   'vpm'
+				manifests: existing_manifests(dir, ['v.mod', 'v.lock'])
+			}
+		}
+		'c3' {
+			DepsInfo{
+				manager:   'c3c'
+				manifests: existing_manifests(dir, ['project.json'])
+			}
+		}
+		else {
+			DepsInfo{}
+		}
 	}
 }
 
@@ -1557,6 +1670,10 @@ fn rust_install_local(d string, args []string, opts map[string]OptValue) CmdSet 
 	return one_cmd(cmd_argv(['cargo', 'install', '--path', '.']))
 }
 
+fn rust_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['cargo', 'fix', '--allow-dirty', '--allow-staged']))
+}
+
 // ---------- Go ----------
 
 fn go_build(d string, args []string, opts map[string]OptValue) CmdSet {
@@ -1681,6 +1798,10 @@ fn go_remove(d string, args []string, opts map[string]OptValue) CmdSet {
 
 fn go_install_local(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(['go', 'install', '.']))
+}
+
+fn go_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['go', 'fix', './...']))
 }
 
 // ---------- Node ----------
@@ -1878,6 +1999,13 @@ fn node_search(d string, args []string, opts map[string]OptValue) CmdSet {
 
 fn node_install_local(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv([node_pm(d), 'link']))
+}
+
+fn node_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	if local_bin(d, 'eslint') {
+		return one_cmd(cmd_argv(['npx', 'eslint', '.', '--fix']))
+	}
+	return no_cmd()
 }
 
 // ---------- Python ----------
@@ -2191,6 +2319,16 @@ fn py_remove(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(argv))
 }
 
+fn py_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	if which('ruff') {
+		return one_cmd(cmd_argv(['ruff', 'check', '--fix', '.']))
+	}
+	if which('black') {
+		return one_cmd(cmd_argv(['black', '.']))
+	}
+	return no_cmd()
+}
+
 // ---------- Java Maven ----------
 
 fn mvn_build(d string, args []string, opts map[string]OptValue) CmdSet {
@@ -2317,6 +2455,20 @@ fn gradle_lint(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv([gradle_bin(d), 'check']))
 }
 
+fn gradle_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	mut content := ''
+	for f in ['build.gradle', 'build.gradle.kts'] {
+		if exists(d, f) {
+			content = os.read_file(os.join_path(d, f)) or { '' }
+			break
+		}
+	}
+	if content.contains('spotless') {
+		return one_cmd(cmd_argv([gradle_bin(d), 'spotlessApply']))
+	}
+	return no_cmd()
+}
+
 // ---------- .NET ----------
 
 fn dotnet_build(d string, args []string, opts map[string]OptValue) CmdSet {
@@ -2427,6 +2579,10 @@ fn dotnet_search(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(argv))
 }
 
+fn dotnet_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['dotnet', 'format']))
+}
+
 // ---------- Ruby ----------
 
 fn ruby_run(d string, args []string, opts map[string]OptValue) CmdSet {
@@ -2534,6 +2690,13 @@ fn ruby_search(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(argv))
 }
 
+fn ruby_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	if !which('rubocop') {
+		return no_cmd()
+	}
+	return one_cmd(cmd_argv(['rubocop', '-a']))
+}
+
 // ---------- PHP ----------
 
 fn php_run(d string, args []string, opts map[string]OptValue) CmdSet {
@@ -2604,6 +2767,14 @@ fn php_search(d string, args []string, opts map[string]OptValue) CmdSet {
 	mut argv := ['composer', 'search']
 	argv << args
 	return one_cmd(cmd_argv(argv))
+}
+
+fn php_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	scripts := read_composer_scripts(d)
+	if 'fix' in scripts {
+		return one_cmd(cmd_argv(['composer', 'run-script', 'fix']))
+	}
+	return no_cmd()
 }
 
 // ---------- CMake / Make ----------
@@ -2725,6 +2896,54 @@ fn v_version(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv([exe, 'version']))
 }
 
+fn v_get(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	if args.len == 0 {
+		return no_cmd()
+	}
+	if opt_as_bool(opts, 'update') {
+		mut cmds := []Cmd{}
+		for s in parse_specs(args) {
+			cmds << cmd_argv([exe, 'update', s.name])
+		}
+		return many_cmds(cmds)
+	}
+	mut cmds := []Cmd{}
+	for s in parse_specs(args) {
+		if s.version != '' {
+			return cmd_err('v 不支持指定版本: ${s.name}@${s.version}')
+		}
+		cmds << cmd_argv([exe, 'install', s.name])
+	}
+	return many_cmds(cmds)
+}
+
+fn v_remove(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	mut cmds := []Cmd{}
+	for s in parse_specs(args) {
+		cmds << cmd_argv([exe, 'remove', s.name])
+	}
+	return many_cmds(cmds)
+}
+
+fn v_search(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	mut argv := [exe, 'search']
+	argv << args
+	return one_cmd(cmd_argv(argv))
+}
+
+fn v_outdated(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'outdated']))
+}
+
+fn v_fix(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'fmt', '-w', '.']))
+}
+
 // ---------- C3 ----------
 
 fn c3_translate(action string, opts map[string]OptValue, cmd Cmd) Trans {
@@ -2766,6 +2985,18 @@ fn c3_version(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(['c3c', '--version']))
 }
 
+fn c3_get(d string, args []string, opts map[string]OptValue) CmdSet {
+	mut cmds := []Cmd{}
+	for s in parse_specs(args) {
+		cmds << cmd_argv(['c3c', 'vendor-fetch', s.name])
+	}
+	return many_cmds(cmds)
+}
+
+fn c3_search(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', 'fetch-list']))
+}
+
 // ==========================================================================
 // 适配器注册表
 // ==========================================================================
@@ -2801,6 +3032,8 @@ fn rust_actions() map[string]ActionSpec {
 		'get':           spec(rust_get, rust_translate, 'positional')
 		'remove':        spec(rust_remove, rust_translate, 'positional')
 		'search':        spec(rust_search, rust_translate, 'positional')
+		'vet':           spec(rust_lint, rust_translate, 'passthrough')
+		'fix':           spec(rust_fix, rust_translate, 'passthrough')
 	}
 }
 
@@ -2824,6 +3057,8 @@ fn go_actions() map[string]ActionSpec {
 		'install-local': spec(go_install_local, go_translate, 'none')
 		'get':           spec(go_get, go_translate, 'positional')
 		'remove':        spec(go_remove, go_translate, 'positional')
+		'vet':           spec(go_lint, go_translate, 'passthrough')
+		'fix':           spec(go_fix, go_translate, 'passthrough')
 	}
 }
 
@@ -2850,6 +3085,8 @@ fn node_actions() map[string]ActionSpec {
 		'get':           spec(node_get, node_translate, 'positional')
 		'remove':        spec(node_remove, node_translate, 'positional')
 		'search':        spec(node_search, node_translate, 'positional')
+		'vet':           spec(node_lint, node_translate, 'passthrough')
+		'fix':           spec(node_fix, node_translate, 'passthrough')
 	}
 }
 
@@ -2875,6 +3112,8 @@ fn python_actions() map[string]ActionSpec {
 		'install-local': spec(py_install_local, py_translate, 'none')
 		'get':           spec(py_get, py_translate, 'positional')
 		'remove':        spec(py_remove, py_translate, 'positional')
+		'vet':           spec(py_lint, py_translate, 'passthrough')
+		'fix':           spec(py_fix, py_translate, 'passthrough')
 	}
 }
 
@@ -2895,6 +3134,7 @@ fn maven_actions() map[string]ActionSpec {
 		'freeze':        spec(mvn_freeze, mvn_translate, 'none')
 		'version':       spec(mvn_version, mvn_translate, 'none')
 		'install-local': spec(mvn_install_local, mvn_translate, 'none')
+		'vet':           spec(mvn_check, mvn_translate, 'passthrough')
 	}
 }
 
@@ -2913,6 +3153,8 @@ fn gradle_actions() map[string]ActionSpec {
 		'tree':          spec(gradle_tree, gradle_translate, 'passthrough')
 		'version':       spec(gradle_version, gradle_translate, 'none')
 		'install-local': spec(gradle_install_local, gradle_translate, 'none')
+		'vet':           spec(gradle_check, gradle_translate, 'passthrough')
+		'fix':           spec(gradle_fix, gradle_translate, 'passthrough')
 	}
 }
 
@@ -2936,6 +3178,8 @@ fn dotnet_actions() map[string]ActionSpec {
 		'get':           spec(dotnet_get, dotnet_translate, 'positional')
 		'remove':        spec(dotnet_remove, dotnet_translate, 'positional')
 		'search':        spec(dotnet_search, dotnet_translate, 'positional')
+		'vet':           spec(dotnet_check, dotnet_translate, 'passthrough')
+		'fix':           spec(dotnet_fix, dotnet_translate, 'passthrough')
 	}
 }
 
@@ -2953,6 +3197,8 @@ fn ruby_actions() map[string]ActionSpec {
 		'get':     spec(ruby_get, null_translate, 'positional')
 		'remove':  spec(ruby_remove, null_translate, 'positional')
 		'search':  spec(ruby_search, null_translate, 'positional')
+		'vet':     spec(ruby_check, null_translate, 'passthrough')
+		'fix':     spec(ruby_fix, null_translate, 'passthrough')
 	}
 }
 
@@ -2968,6 +3214,8 @@ fn php_actions() map[string]ActionSpec {
 		'get':     spec(php_get, null_translate, 'positional')
 		'remove':  spec(php_remove, null_translate, 'positional')
 		'search':  spec(php_search, null_translate, 'positional')
+		'vet':     spec(php_check, null_translate, 'passthrough')
+		'fix':     spec(php_fix, null_translate, 'passthrough')
 	}
 }
 
@@ -3000,6 +3248,12 @@ fn v_actions() map[string]ActionSpec {
 		'check':   spec(v_check, v_translate, 'passthrough')
 		'doc':     spec(v_doc, v_translate, 'passthrough')
 		'version': spec(v_version, null_translate, 'none')
+		'get':     spec(v_get, null_translate, 'positional')
+		'remove':  spec(v_remove, null_translate, 'positional')
+		'search':  spec(v_search, null_translate, 'positional')
+		'outdated': spec(v_outdated, null_translate, 'none')
+		'vet':      spec(v_lint, v_translate, 'passthrough')
+		'fix':      spec(v_fix, v_translate, 'passthrough')
 	}
 }
 
@@ -3011,6 +3265,8 @@ fn c3_actions() map[string]ActionSpec {
 		'clean':   spec(c3_clean, null_translate, 'none')
 		'check':   spec(c3_check, c3_translate, 'passthrough')
 		'version': spec(c3_version, null_translate, 'none')
+		'get':     spec(c3_get, null_translate, 'positional')
+		'search':  spec(c3_search, null_translate, 'positional')
 	}
 }
 
@@ -3666,6 +3922,11 @@ fn prepare_ws(idx int, ws &Workspace, action string, args []string, opts map[str
 		label: ws.label()
 		lang:  ws.adapter.name
 	}
+	if action in ['get', 'remove', 'search'] && args.len == 0 {
+		plan.err = 2
+		plan.msg = '用法: multi ${action} <包[@版本]>...'
+		return plan
+	}
 	spec := ws.adapter.actions[action]
 	produced := spec.factory(ws.path, args, opts)
 	if produced.err != '' {
@@ -4050,7 +4311,7 @@ fn print_list() {
 	}
 }
 
-fn print_info(root string, workspaces []Workspace) {
+fn print_info(root string, workspaces []Workspace, show_deps bool) {
 	println('目录      : ${root}')
 	if workspaces.len == 0 {
 		println('检测到    : (无)')
@@ -4060,6 +4321,11 @@ fn print_info(root string, workspaces []Workspace) {
 	for ws in workspaces {
 		reason := if ws.reasons.len > 0 { ws.reasons.join(', ') } else { '-' }
 		println('  ${ws.label():-22} ${ws.adapter.name:-12} score=${ws.score:-4} kind=${kind_label(ws.kind):-7} [${reason}]')
+		if show_deps {
+			di := detect_deps(ws.adapter.name, ws.path)
+			man := if di.manifests.len > 0 { di.manifests.join(', ') } else { '-' }
+			println('       deps   ${di.manager:-10} [${man}]')
+		}
 	}
 	if workspaces.len > 1 {
 		println('')
@@ -4078,6 +4344,7 @@ fn print_help() {
   test     测试                clean      清理产物
   deps     安装依赖            fmt        格式化
   lint     静态检查            check      快速检查
+  vet      静态检查            fix        自动修复
   get      获取/添加依赖       init       初始化项目
   remove   移除依赖            search     搜索包
 
@@ -4114,6 +4381,7 @@ fn print_help() {
       --unstaged       只对工作区变更
       --since REV      与指定 revision 比较（隐含 --changed）
       --files PATH...  显式变更文件列表
+      --deps           显示每个 workspace 的依赖管理器与清单
       --version        显示版本
 
 动作选项 (按动作过滤):
@@ -4189,6 +4457,7 @@ mut:
 	script_verbose bool
 	version        bool
 	help           bool
+	deps           bool
 }
 
 fn take_value(args []string, i int, inline string, has bool) ?string {
@@ -4300,6 +4569,7 @@ fn parse_global(args []string) (GlobalOpts, []string) {
 				continue
 			}
 			'--script-verbose' { g.script_verbose = true }
+			'--deps' { g.deps = true }
 			'--version' { g.version = true }
 			'-h', '--help' { g.help = true }
 			else {
@@ -4451,7 +4721,7 @@ fn real_main(argv_ []string) int {
 		}
 		if action == 'info' {
 			workspaces := resolve_workspaces(g, root)
-			print_info(root, workspaces)
+			print_info(root, workspaces, g.deps)
 			return 0
 		}
 		if action == 'x' {
