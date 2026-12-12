@@ -65,6 +65,14 @@ fn bigo_block_reason(engine string, body string) string {
 	return ''
 }
 
+// bigo_ddg_lite_blocked looks for the actual anomaly payload. The generic
+// bigo_block_reason('ddg', ...) also matches the substring "robot", which
+// every lite results page contains as <meta name="robots">.
+fn bigo_ddg_lite_blocked(body string) bool {
+	low := body.to_lower()
+	return low.contains('anomaly-modal') || low.contains('anomaly')
+}
+
 fn bigo_bing_no_results(body string) bool {
 	low := body.to_lower()
 	if low.contains('class="b_algo"') {
@@ -424,6 +432,60 @@ fn bigo_parse_ddg_html(body string, state &BigoHtmlState) ![]BigoResult {
 		mut snippet := ''
 		if s := bigo_html_first_class(block, 'result__snippet') {
 			snippet = bigo_html_text(s)
+		}
+		bigo_add_result(mut out, mut seen, BigoResult{
+			title:   title
+			url:     url
+			snippet: snippet
+		})
+	}
+	return out
+}
+
+// bigo_parse_ddg_lite_html parses the lite endpoint. Every result is a
+// result-link anchor followed by a result-snippet cell; both lists are in
+// document order, so they pair by index. A result without a snippet keeps an
+// empty snippet instead of shifting the following ones.
+fn bigo_parse_ddg_lite_html(body string, state &BigoHtmlState) ![]BigoResult {
+	if !state.available() {
+		return error('html parser unavailable')
+	}
+	doc := htmpar.gumbo_new_document(body) or { return error('html parse failed') }
+	defer {
+		doc.free()
+	}
+	root := doc.root()
+	if root.is_nil() {
+		return error('html root missing')
+	}
+	mut anchors := []htmpar.GumboNodeRef{}
+	bigo_html_find_tag(root, 'a', mut anchors, 0)
+	mut snippet_nodes := []htmpar.GumboNodeRef{}
+	bigo_html_find_class(root, 'result-snippet', mut snippet_nodes, 0)
+	mut snippets := []string{}
+	for node in snippet_nodes {
+		snippets << bigo_html_text(node)
+	}
+	mut out := []BigoResult{}
+	mut seen := map[string]bool{}
+	mut idx := 0
+	for a in anchors {
+		if !bigo_html_has_class(a, 'result-link') {
+			continue
+		}
+		mut snippet := ''
+		if idx < snippets.len {
+			snippet = snippets[idx]
+		}
+		idx++
+		url := bigo_clean_url(bigo_resolve_url('https://lite.duckduckgo.com/', a.attr('href')))
+		if url == '' || bigo_url_host(url) == 'lite.duckduckgo.com'
+			|| bigo_url_host(url) == 'duckduckgo.com' {
+			continue
+		}
+		title := bigo_html_text(a)
+		if title == '' {
+			continue
 		}
 		bigo_add_result(mut out, mut seen, BigoResult{
 			title:   title

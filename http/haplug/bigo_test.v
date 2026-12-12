@@ -355,3 +355,34 @@ fn test_github_parse_html() {
 	assert rs[0].title == 'vlang/vscode-vlang'
 	assert rs[0].url == 'https://github.com/vlang/vscode-vlang'
 }
+
+fn test_ddg_lite_engine() {
+	assert bigo_engine_host('ddg-lite') == 'lite.duckduckgo.com'
+	assert bigo_engine_label('ddg-lite') == 'DuckDuckGo Lite'
+	assert bigo_host_allowed('ddg-lite', 'lite.duckduckgo.com')
+	assert !bigo_host_allowed('ddg-lite', 'html.duckduckgo.com')
+	url := bigo_engine_url('ddg-lite', 'vlang', false)
+	assert url.starts_with('https://lite.duckduckgo.com/lite/?q=vlang')
+	assert bigo_normalize_engine('ddglite') == 'ddg-lite'
+	assert bigo_normalize_engine('ddg_lite') == 'ddg-lite'
+	assert bigo_normalize_engine('ddg-lite') == 'ddg-lite'
+	assert bigo_normalize_engine('ddg') == 'ddg'
+}
+
+fn test_ddg_lite_blocked() {
+	assert !bigo_ddg_lite_blocked('<meta name="robots" content="noindex, nofollow" />')
+	assert bigo_ddg_lite_blocked('<div class="anomaly-modal">')
+}
+
+fn test_ddg_lite_html() {
+	state := new_bigo_html_state()
+	if !state.available() {
+		return
+	}
+	body := '<table><tr><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fvlang.io%2F&amp;rut=x" class="result-link">V - The V Language</a></td></tr><tr><td class="result-snippet">V is a simple, fast, safe language.</td></tr></table>'
+	rs := bigo_parse_ddg_lite_html(body, state) or { panic(err) }
+	assert rs.len == 1
+	assert rs[0].title == 'V - The V Language'
+	assert rs[0].url == 'https://vlang.io/'
+	assert rs[0].snippet == 'V is a simple, fast, safe language.'
+}

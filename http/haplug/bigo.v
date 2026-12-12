@@ -137,6 +137,7 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 		'google' { bigo_search_google(client, jar, q) }
 		'yandex' { bigo_search_yandex(client, jar, q) }
 		'ddg' { bigo_search_ddg(client, jar, q) }
+		'ddg-lite' { bigo_search_ddg_lite(client, jar, q) }
 		'brave' { bigo_search_brave(client, jar, q) }
 		'github' { bigo_search_github(client, jar, q) }
 		else {
@@ -376,6 +377,33 @@ fn bigo_search_ddg(client &BigoClient, jar &CookieJar, q string) BigoEngineResul
 		return r
 	}
 	results := bigo_parse_ddg_html(f.body, client.html) or { []BigoResult{} }
+	if results.len == 0 {
+		r.err = 'no result container'
+		return r
+	}
+	r.results = results
+	return r
+}
+
+fn bigo_search_ddg_lite(client &BigoClient, jar &CookieJar, q string) BigoEngineResult {
+	mut r := BigoEngineResult{
+		engine: 'ddg-lite'
+		label:  'DuckDuckGo Lite'
+	}
+	f := client.fetch(bigo_engine_url('ddg-lite', q, false), jar) or {
+		r.err = err.msg()
+		return r
+	}
+	r.bytes = f.bytes
+	if f.status == 202 {
+		r.err = 'blocked by anomaly check'
+		return r
+	}
+	if bigo_ddg_lite_blocked(f.body) {
+		r.err = 'blocked by anomaly check'
+		return r
+	}
+	results := bigo_parse_ddg_lite_html(f.body, client.html) or { []BigoResult{} }
 	if results.len == 0 {
 		r.err = 'no result container'
 		return r

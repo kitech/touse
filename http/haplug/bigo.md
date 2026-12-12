@@ -19,7 +19,7 @@ The form uses GET:
 
 ```text
 q             search text
-engine        bing, google, yandex, ddg, brave, github (repeatable)
+engine        bing, google, yandex, ddg, ddg-lite, brave, github (repeatable)
 mode          selected or all
 ```
 
@@ -75,6 +75,7 @@ Only English main-site endpoints are used. Country redirects are rejected.
 | Google | `https://www.google.com/search` |
 | Yandex | `https://yandex.com/search/` |
 | DuckDuckGo | `https://html.duckduckgo.com/html/` |
+| DuckDuckGo Lite | `https://lite.duckduckgo.com/lite/` |
 | Brave | `https://search.brave.com/search` |
 | GitHub | `https://github.com/search` |
 
@@ -198,8 +199,35 @@ a.result__snippet
 blocked by anomaly check
 ```
 
-The lite endpoint is not used because it commonly returns the same anomaly
-page.
+The `ddg-lite` engine below uses the lite endpoint with the curl-impersonate
+build; plain libcurl still receives the anomaly page there.
+
+### DuckDuckGo Lite
+
+```text
+https://lite.duckduckgo.com/lite/?q=<q>&kl=us-en
+```
+
+Selectors:
+
+```text
+a.result-link
+td.result-snippet
+span.link-text
+```
+
+`ddg-lite` is a separate engine; `ddg` above is unchanged. The lite page
+answers `200` only when the request carries a browser TLS and HTTP/2
+fingerprint. Plain libcurl returns `202`:
+
+```text
+blocked by anomaly check
+```
+
+so this engine needs a `-d curlfp` build (`http/build.sh`), which applies the
+`chrome131` impersonation profile. `POST` is not used; it returns `403`.
+
+Result links are `//duckduckgo.com/l/?uddg=...`; the `uddg` target is decoded.
 
 ### Brave
 

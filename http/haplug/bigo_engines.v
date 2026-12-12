@@ -55,6 +55,11 @@ pub fn bigo_engine_list() []BigoEngine {
 			host:  'html.duckduckgo.com'
 		},
 		BigoEngine{
+			id:    'ddg-lite'
+			label: 'DuckDuckGo Lite'
+			host:  'lite.duckduckgo.com'
+		},
+		BigoEngine{
 			id:    'brave'
 			label: 'Brave'
 			host:  'search.brave.com'
@@ -121,6 +126,9 @@ pub fn bigo_engine_url(id string, q string, rss bool) string {
 		'ddg' {
 			return 'https://html.duckduckgo.com/html/?q=${encoded}&kl=us-en'
 		}
+		'ddg-lite' {
+			return 'https://lite.duckduckgo.com/lite/?q=${encoded}&kl=us-en'
+		}
 		'brave' {
 			return 'https://search.brave.com/search?q=${encoded}&source=web'
 		}
@@ -150,6 +158,9 @@ pub fn bigo_host_allowed(id string, host string) bool {
 		'ddg' {
 			return h == 'html.duckduckgo.com'
 		}
+		'ddg-lite' {
+			return h == 'lite.duckduckgo.com'
+		}
 		'brave' {
 			return h == 'search.brave.com'
 		}
@@ -176,6 +187,9 @@ pub fn bigo_normalize_engine(id string) string {
 		}
 		'ddg', 'duckduckgo', 'd' {
 			return 'ddg'
+		}
+		'ddg-lite', 'ddglite', 'ddg_lite' {
+			return 'ddg-lite'
 		}
 		'brave', 'br' {
 			return 'brave'
