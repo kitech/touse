@@ -23,6 +23,7 @@ Options:
       --nobigo           Disable the /bigo search page (default: enabled)
       --proxy <url>      Proxy for /bigo upstream requests; "off" disables
                          curl proxy environment variables
+      --fpcheck          Run the built-in browser fingerprint probes and exit
   -h, --help             Show this help
 
 Values may be given as "--config path", "--config=path", "-c path" or "-c=path".
@@ -41,10 +42,16 @@ mut:
 	fm          string
 	nobigo      bool
 	proxy       string
+	fpcheck     bool
 }
 
 fn main() {
 	opts := parse_args(os.args[1..]) or { fail(err.msg()) }
+
+	if opts.fpcheck {
+		run_fp_check(opts) or { fail(err.msg()) }
+		exit(0)
+	}
 
 	mut config_path := opts.config_path
 	if config_path == '' {
@@ -110,6 +117,27 @@ fn main() {
 	}
 }
 
+// run_fp_check is the --fpcheck command line mode. It never touches the
+// launcher or the web handler: probe, print, exit.
+fn run_fp_check(opts CliOptions) ! {
+	mut fp_opts := haplug.BigoOptions{
+		timeout_seconds: 10
+	}
+	if opts.proxy != '' {
+		if opts.proxy.to_lower() == 'off' {
+			fp_opts.proxy_disabled = true
+		} else {
+			haplug.validate_proxy(opts.proxy)!
+			fp_opts.proxy = opts.proxy
+		}
+	}
+	report := haplug.bigo_fp_check(fp_opts)
+	println(haplug.bigo_fp_report_text(report))
+	if report.verdict == 'mismatch' || report.verdict == 'unknown' {
+		exit(1)
+	}
+}
+
 fn parse_args(args []string) !CliOptions {
 	mut opts := CliOptions{}
 	mut i := 0
@@ -149,14 +177,16 @@ fn parse_args(args []string) !CliOptions {
 			println(usage)
 			exit(0)
 		}
-		if name == '--noadm' || name == '--nobigo' {
+		if name == '--noadm' || name == '--nobigo' || name == '--fpcheck' {
 			if has_value {
 				return error('option "${name}" does not take a value')
 			}
 			if name == '--noadm' {
 				opts.noadm = true
-			} else {
+			} else if name == '--nobigo' {
 				opts.nobigo = true
+			} else {
+				opts.fpcheck = true
 			}
 			i++
 			continue

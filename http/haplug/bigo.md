@@ -3,6 +3,7 @@
 `bigo` is a keyless search aggregator served by haddy under `/bigo/`. It
 fetches public search result pages, normalizes the results server-side, and
 renders plain HTML. There is no API key, no account, and no persistent cookie.
+No third-party probe is contacted unless the `--fpcheck` CLI mode is used.
 
 ## Routes
 
@@ -39,6 +40,7 @@ and total downloaded bytes.
 --nobigo          disable /bigo (default: enabled)
 --proxy <url>     proxy for outbound search requests
 --proxy off       ignore curl proxy environment variables
+--fpcheck         run the fingerprint batch and exit
 --noadm           disable /adm (default: enabled)
 ```
 
@@ -258,6 +260,93 @@ country site.
   modified.
 - Response bodies are capped at 2 MiB.
 
+## Fingerprint check
+
+`--fpcheck` is a standalone command line mode. It runs before any config or
+listener is started, prints the batch result and exits. It is not part of the
+web handler: there is no page, no form field and no per-search probe.
+
+```sh
+haddy- --fpcheck
+haddy- --fpcheck --proxy socks5h://127.0.0.1:1080
+haddy- --fpcheck --proxy off
+```
+
+The probe list is defined in `bigo_fp.v`:
+
+```text
+https://tls.peet.ws/api/all
+https://tls.browserleaks.com/json
+https://tls.peet.ws/api/clean
+```
+
+Probes run in parallel through the same `BigoClient` (proxy, timeout and user
+agent) with an empty cookie jar and no query string. Each endpoint gets a
+0-100% `browser match` score against the Chrome profile claimed by the search
+user agent. Fields an endpoint does not echo are removed from the denominator,
+so a missing protocol or user agent does not lower the score.
+
+| Layer | Weight | Full score when |
+|---|---|---|
+| TLS cipher hash | 30 | JA4 cipher hash is a known Chrome value (`8daaf6152771`) |
+| TLS extension hash | 15 | JA4 extension hash is a known Chrome value |
+| JA4 structure | 10 | TLS 1.3, SNI, ALPN h2, 15-17 ciphers, 16-17 extensions |
+| HTTP/2 | 25 | Akamai fingerprint equals Chrome's |
+| User agent | 12 | echoed user agent equals the search user agent |
+| Protocol | 8 | echoed HTTP version is h2 |
+
+The report score is the average of the endpoints that returned a JA4.
+
+| Verdict | Rule |
+|---|---|
+| match | score >= 85 and no header/protocol contradiction |
+| wire-only | 40 <= score < 85 |
+| mismatch | score < 40 or echoed UA/protocol contradicts the claimed browser |
+| unknown | no usable JA4 |
+
+Weights follow how bot detection combines layers: JA4 is the current TLS
+standard and the strongest signal, HTTP/2 is the next independent layer, and
+headers are the easiest to spoof. Cloudflare's JA4 Signals uses a per-JA4
+browser ratio (`browser_ratio_1h`) as one feature rather than a hard block, so a
+single hash match is not treated as a pass here.
+
+Reference values come from published Chrome captures:
+
+```text
+Chrome 120      t13d1516h2_8daaf6152771_b1ff8ab2d16f
+Chrome 131-145  t13d1516h2_8daaf6152771_d8a2da3f94cd
+Chrome 150+     t13d1516h2_8daaf6152771_806a8c22fdea
+Chrome 154      t13d1517h2_8daaf6152771_cb7bf5808d99
+HTTP/2          1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
+```
+
+Chrome changes its extension hash between builds, so a newer build can lose the
+15 extension points; the cipher hash and HTTP/2 values are stable across the
+listed range.
+
+Example output (a curl stack behind a proxy that rewrites HTTP/2):
+
+```text
+bigo fingerprint check: wire-only, browser match 46%
+  3 endpoints, 3 scored, slowest 2772 ms, 9.3 KB downloaded
+  match 0  wire-only 3  mismatch 0  unknown 0
+
+  https://tls.peet.ws/api/all  [wire-only 50%]
+    note     browser-like layers only; the TLS profile does not match
+    time     2772 ms
+    bytes    7.0 KB
+    layers   tls 5/55  http2 25/25  headers 20/20
+    ja4      t13d2712h2_b4f9224df7c1_cbb9361b6bf9
+    http2    1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p
+    protocol h2
+    ip       77.42.48.118
+```
+
+Exit status is 0 for `match` and `wire-only`, 1 for `mismatch` and `unknown`.
+With stock `curlv`, expect roughly 50%: the HTTP/2 settings and user agent can
+match Chrome, but the JA4 cipher/extension hashes and handshake structure are
+libcurl's. With curl-impersonate the same check should reach 85% or more.
+
 ## Build and test
 
 ```sh
@@ -272,6 +361,12 @@ Manual smoke:
 curl 'http://127.0.0.1:8080/bigo/search?q=vlang&mode=all'
 ```
 
+Command line fingerprint check:
+
+```sh
+./haddy- --fpcheck
+```
+
 ## Known limits
 
 - Bing RSS is a public feed with its own usage terms.
@@ -282,3 +377,4 @@ curl 'http://127.0.0.1:8080/bigo/search?q=vlang&mode=all'
   `search.brave.com`.
 - Google and Yandex have no reliable keyless web-result API; official APIs
   require keys and are paid or restricted.
+- The fingerprint probes are third-party services and only run in `--fpcheck`.

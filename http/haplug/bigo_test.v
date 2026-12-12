@@ -153,3 +153,138 @@ fn test_google_js_qjs() {
 	assert r.sg_ss == 'test'
 	assert r.redirect.contains('/search?q=x')
 }
+
+fn test_fp_urls_batch() {
+	assert bigo_fp_urls.len == 3
+	assert bigo_fp_urls[0] == 'https://tls.peet.ws/api/all'
+	assert 'https://tls.browserleaks.com/json' in bigo_fp_urls
+	assert 'https://tls.peet.ws/api/clean' in bigo_fp_urls
+	for url in bigo_fp_urls {
+		assert url.starts_with('https://')
+		assert bigo_url_host(url) != ''
+	}
+}
+
+fn test_fp_ja4_parse() {
+	j := bigo_fp_parse_ja4('t13d1516h2_8daaf6152771_d8a2da3f94cd') or { panic(err) }
+	assert j.version == '13'
+	assert j.sni
+	assert j.ciphers == 15
+	assert j.exts == 16
+	assert j.alpn == 'h2'
+	assert j.cipher_hash == '8daaf6152771'
+	bad := bigo_fp_parse_ja4('curl') or { BigoFpJa4{} }
+	assert bad.version == ''
+}
+
+fn test_fp_score_chrome() {
+	mut row := BigoFpResult{
+		ja4: 't13d1516h2_8daaf6152771_d8a2da3f94cd'
+		akamai: '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
+		http_ver: 'h2'
+		user_agent: bigo_user_agent
+	}
+	bigo_fp_score_row(mut row)
+	assert row.tls_score == 55
+	assert row.h2_score == 25
+	assert row.header_score == 20
+	assert row.score == 100
+	row.verdict = bigo_fp_verdict(row.ja4, row.user_agent, row.http_ver, row.score)
+	assert row.verdict == 'match'
+}
+
+fn test_fp_score_curlv() {
+	mut row := BigoFpResult{
+		ja4: 't13d2712h2_b4f9224df7c1_cbb9361b6bf9'
+		akamai: '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
+		http_ver: 'h2'
+		user_agent: bigo_user_agent
+	}
+	bigo_fp_score_row(mut row)
+	assert row.tls_score == 5
+	assert row.h2_score == 25
+	assert row.header_score == 20
+	assert row.score == 50
+	row.verdict = bigo_fp_verdict(row.ja4, row.user_agent, row.http_ver, row.score)
+	assert row.verdict == 'wire-only'
+}
+
+fn test_fp_score_missing_layers() {
+	mut row := BigoFpResult{
+		ja4: 't13d1516h2_8daaf6152771_d8a2da3f94cd'
+		akamai: '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
+	}
+	bigo_fp_score_row(mut row)
+	assert row.header_max == 0
+	assert row.score == 100
+}
+
+fn test_fp_verdict_bands() {
+	assert bigo_fp_verdict('t13d3013h2_1d37bd780c83_6d4fccf7b2ef', 'curl/8.24.0', 'h2', 50) == 'mismatch'
+	assert bigo_fp_verdict('t13d3013h2_1d37bd780c83_6d4fccf7b2ef', bigo_user_agent, 'http/1.1', 50) == 'mismatch'
+	assert bigo_fp_verdict('', bigo_user_agent, 'h2', 50) == 'unknown'
+	assert bigo_fp_verdict('t13d1516h2_8daaf6152771_d8a2da3f94cd', bigo_user_agent, 'h2', 30) == 'mismatch'
+}
+
+fn test_fp_aggregate() {
+	assert bigo_fp_aggregate([]) == 'unknown'
+	assert bigo_fp_aggregate([
+		BigoFpResult{ verdict: 'unknown' }
+		BigoFpResult{ verdict: 'wire-only' }
+	]) == 'wire-only'
+	assert bigo_fp_aggregate([
+		BigoFpResult{ verdict: 'wire-only' }
+		BigoFpResult{ verdict: 'match' }
+	]) == 'match'
+	assert bigo_fp_aggregate([
+		BigoFpResult{ verdict: 'wire-only' }
+		BigoFpResult{ verdict: 'mismatch' }
+	]) == 'mismatch'
+}
+
+fn test_fp_parse_flat_and_nested() {
+	flat := '{"user_agent":"${bigo_user_agent}","ja4":"t13d1516h2_8daaf6152771_d8a2da3f94cd","ja3_hash":"b330","akamai_text":"1:65536;2:0;4:6291456;6:262144 | 15663105 | 0 | m,a,s,p","ip":"1.2.3.4:9858"}'
+	row := bigo_fp_parse_row('https://example.test/flat', flat) or { panic(err) }
+	assert row.akamai == '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
+	assert row.ip == '1.2.3.4'
+	assert row.score == 100
+	assert row.verdict == 'match'
+	nested := '{"user_agent":"${bigo_user_agent}","http_version":"h2","ip":"[2001:db8::1]:443","tls":{"ja3_hash":"abc","ja4":"t13d2712h2_b4f9224df7c1_cbb9361b6bf9"},"http2":{"akamai_fingerprint":"1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p"}}'
+	row2 := bigo_fp_parse_row('https://example.test/nested', nested) or { panic(err) }
+	assert row2.ja4 == 't13d2712h2_b4f9224df7c1_cbb9361b6bf9'
+	assert row2.akamai == '1:65536;2:0;4:6291456;6:262144|15663105|0|m,a,s,p'
+	assert row2.ip == '2001:db8::1'
+	assert row2.score == 50
+	assert row2.verdict == 'wire-only'
+}
+
+fn test_fp_report_text() {
+	report := BigoFpReport{
+		verdict: 'wire-only'
+		score: 50
+		scored: 1
+		endpoints: [
+			BigoFpResult{
+				url: 'https://example.test/a'
+				verdict: 'wire-only'
+				score: 50
+				ja4: 't13d2712h2_b4f9224df7c1_cbb9361b6bf9'
+				tls_score: 5
+				tls_max: 55
+				h2_score: 25
+				h2_max: 25
+				header_score: 20
+				header_max: 20
+				elapsed_ms: 12
+				bytes: 2048
+			},
+		]
+		elapsed_ms: 12
+		bytes: 2048
+	}
+	text := bigo_fp_report_text(report)
+	assert text.contains('browser match 50%')
+	assert text.contains('[wire-only 50%]')
+	assert text.contains('layers   tls 5/55')
+	assert text.contains('2.0 KB')
+}
