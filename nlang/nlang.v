@@ -123,12 +123,19 @@ struct Adapter {
 	actions map[string]ActionSpec
 }
 
+enum ProjectKind {
+	unknown
+	exe
+	lib
+}
+
 struct Workspace {
 	path    string
 	adapter Adapter
 	score   int
 	reasons []string
 	rel     string = '.'
+	kind    ProjectKind
 }
 
 fn (w &Workspace) label() string {
@@ -439,6 +446,176 @@ fn detect_make(d &Detector) (int, []string) {
 	return 0, []string{}
 }
 
+fn detect_v(d &Detector) (int, []string) {
+	return score([
+		pick('v.mod', d.root_exists(['v.mod']), 100),
+		ext_sig(d, ['.v'], 5, 40),
+	])
+}
+
+fn detect_c3(d &Detector) (int, []string) {
+	return score([
+		pick('project.json', d.root_exists(['project.json']), 100),
+		ext_sig(d, ['.c3'], 5, 40),
+	])
+}
+
+fn read_head(path string, max int) string {
+	text := os.read_file(path) or { return '' }
+	if text.len > max {
+		return text[..max]
+	}
+	return text
+}
+
+fn v_has_main(dir string) bool {
+	mut n := 0
+	for f in os.ls(dir) or { []string{} } {
+		if !f.ends_with('.v') {
+			continue
+		}
+		n++
+		if n > 40 {
+			break
+		}
+		if read_head(os.join_path(dir, f), 64 * 1024).contains('fn main(') {
+			return true
+		}
+	}
+	return false
+}
+
+fn c3_kind(dir string) ProjectKind {
+	text := os.read_file(os.join_path(dir, 'project.json')) or { return ProjectKind.unknown }
+	if text.contains('executable') {
+		return ProjectKind.exe
+	}
+	if text.contains('static-lib') || text.contains('dynamic-lib') {
+		return ProjectKind.lib
+	}
+	return ProjectKind.unknown
+}
+
+fn rust_kind(dir string) ProjectKind {
+	if os.exists(os.join_path(dir, 'src', 'main.rs')) {
+		return ProjectKind.exe
+	}
+	if os.exists(os.join_path(dir, 'src', 'lib.rs')) {
+		return ProjectKind.lib
+	}
+	return ProjectKind.unknown
+}
+
+fn go_kind(dir string) ProjectKind {
+	mut has_go := false
+	for f in os.ls(dir) or { []string{} } {
+		if !f.ends_with('.go') {
+			continue
+		}
+		has_go = true
+		text := read_head(os.join_path(dir, f), 64 * 1024)
+		if text.contains('package main') && text.contains('func main(') {
+			return ProjectKind.exe
+		}
+	}
+	return if has_go { ProjectKind.lib } else { ProjectKind.unknown }
+}
+
+fn node_kind(dir string) ProjectKind {
+	text := os.read_file(os.join_path(dir, 'package.json')) or { return ProjectKind.unknown }
+	if text.contains('"bin"') {
+		return ProjectKind.exe
+	}
+	if text.contains('"exports"') {
+		return ProjectKind.lib
+	}
+	return ProjectKind.unknown
+}
+
+fn dotnet_kind(dir string) ProjectKind {
+	for f in os.ls(dir) or { []string{} } {
+		if !f.ends_with('.csproj') {
+			continue
+		}
+		text := read_head(os.join_path(dir, f), 64 * 1024)
+		if text.contains('<OutputType>Exe') {
+			return ProjectKind.exe
+		}
+		if text.contains('<OutputType>Library') {
+			return ProjectKind.lib
+		}
+	}
+	return ProjectKind.unknown
+}
+
+fn maven_kind(dir string) ProjectKind {
+	text := read_head(os.join_path(dir, 'pom.xml'), 64 * 1024)
+	if text == '' {
+		return ProjectKind.unknown
+	}
+	if text.contains('<packaging>pom') {
+		return ProjectKind.lib
+	}
+	return ProjectKind.exe
+}
+
+fn gradle_kind(dir string) ProjectKind {
+	for f in ['build.gradle', 'build.gradle.kts'] {
+		text := read_head(os.join_path(dir, f), 64 * 1024)
+		if text == '' {
+			continue
+		}
+		if text.contains('application') {
+			return ProjectKind.exe
+		}
+		if text.contains('java-library') {
+			return ProjectKind.lib
+		}
+	}
+	return ProjectKind.unknown
+}
+
+fn cmake_kind(dir string) ProjectKind {
+	text := read_head(os.join_path(dir, 'CMakeLists.txt'), 64 * 1024)
+	if text.contains('add_executable') {
+		return ProjectKind.exe
+	}
+	if text.contains('add_library') {
+		return ProjectKind.lib
+	}
+	return ProjectKind.unknown
+}
+
+fn detect_kind(lang string, dir string) ProjectKind {
+	return match lang {
+		'v' { if v_has_main(dir) { ProjectKind.exe } else { ProjectKind.lib } }
+		'c3' { c3_kind(dir) }
+		'rust' { rust_kind(dir) }
+		'go' { go_kind(dir) }
+		'python' {
+			if exists(dir, 'main.py') || exists(dir, '__main__.py') {
+				ProjectKind.exe
+			} else {
+				ProjectKind.lib
+			}
+		}
+		'node' { node_kind(dir) }
+		'dotnet' { dotnet_kind(dir) }
+		'java-maven' { maven_kind(dir) }
+		'java-gradle' { gradle_kind(dir) }
+		'cmake' { cmake_kind(dir) }
+		else { ProjectKind.unknown }
+	}
+}
+
+fn kind_label(k ProjectKind) string {
+	return match k {
+		.exe { 'exe' }
+		.lib { 'lib' }
+		.unknown { 'unknown' }
+	}
+}
+
 // ==========================================================================
 // shell 词法
 // ==========================================================================
@@ -590,7 +767,7 @@ fn detect_one(root string, depth int) []Detection {
 	mut out := []Detection{}
 	for ad in adapters() {
 		s, r := ad.detect(&det)
-		if s >= min_score {
+		if s > 0 {
 			out << Detection{
 				adapter: ad
 				score:   s
@@ -624,13 +801,15 @@ fn discover_workspaces(root string, max_depth int) []Workspace {
 	}
 	if strong.len > 0 {
 		mut out := []Workspace{}
-		for d in strong {
+		// 混合语言：同目录检出的其他语言一并并列。
+		for d in root_dets {
 			out << Workspace{
 				path:    root
 				adapter: d.adapter
 				score:   d.score
 				reasons: d.reasons
 				rel:     '.'
+				kind:    detect_kind(d.adapter.name, root)
 			}
 		}
 		return out
@@ -644,29 +823,36 @@ fn discover_workspaces(root string, max_depth int) []Workspace {
 			continue
 		}
 		sub_dets := detect_one(full, 2)
-		if sub_dets.len > 0 {
-			d := sub_dets[0]
+		if sub_dets.len == 0 || sub_dets[0].score < min_score {
+			continue
+		}
+		for d in sub_dets {
 			workspaces << Workspace{
 				path:    full
 				adapter: d.adapter
 				score:   d.score
 				reasons: d.reasons
 				rel:     sub
+				kind:    detect_kind(d.adapter.name, full)
 			}
 		}
 	}
 	if workspaces.len > 0 {
 		return workspaces
 	}
-	if root_dets.len > 0 {
-		d := root_dets[0]
-		return [Workspace{
-			path:    root
-			adapter: d.adapter
-			score:   d.score
-			reasons: d.reasons
-			rel:     '.'
-		}]
+	if root_dets.len > 0 && root_dets[0].score >= min_score {
+		mut out := []Workspace{}
+		for d in root_dets {
+			out << Workspace{
+				path:    root
+				adapter: d.adapter
+				score:   d.score
+				reasons: d.reasons
+				rel:     '.'
+				kind:    detect_kind(d.adapter.name, root)
+			}
+		}
+		return out
 	}
 	return []
 }
@@ -2457,6 +2643,129 @@ fn make_clean(d string, args []string, opts map[string]OptValue) CmdSet {
 	return one_cmd(cmd_argv(['make', 'clean']))
 }
 
+// ---------- V ----------
+
+fn v_translate(action string, opts map[string]OptValue, cmd Cmd) Trans {
+	mut t := Trans{}
+	for k in sorted_keys(opts) {
+		match k {
+			'verbose' { t.tool << '-stats' }
+			'quiet' { t.tool << '-q' }
+			else {}
+		}
+	}
+	return t
+}
+
+// v_exe locates the V compiler: $VEXE first, then PATH.
+fn v_exe() ?string {
+	vexe := os.getenv('VEXE').trim_space()
+	if vexe != '' && os.exists(vexe) {
+		return vexe
+	}
+	if which('v') {
+		return 'v'
+	}
+	return none
+}
+
+fn v_build(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	if detect_kind('v', d) == ProjectKind.lib {
+		return one_cmd(cmd_argv([exe, '-shared', '.']))
+	}
+	return one_cmd(cmd_argv([exe, '.']))
+}
+
+fn v_run(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	if detect_kind('v', d) == ProjectKind.lib {
+		return cmd_err("'run' 在此状态不可用（库目录）")
+	}
+	return one_cmd(Cmd{
+		argv:        [exe, 'run', '.']
+		passthrough: ['--']
+	})
+}
+
+fn v_test(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'test', '.']))
+}
+
+fn v_clean(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_shell('rm -f ${shlex_quote(os.base(d))} ./*.tmp.c'))
+}
+
+fn v_fmt(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'fmt', '-w', '.']))
+}
+
+fn v_lint(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'vet', '.']))
+}
+
+fn v_check(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	if detect_kind('v', d) == ProjectKind.lib {
+		return one_cmd(cmd_argv([exe, '-shared', '-check', '.']))
+	}
+	return one_cmd(cmd_argv([exe, '-check', '.']))
+}
+
+fn v_doc(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'doc', '.']))
+}
+
+fn v_version(d string, args []string, opts map[string]OptValue) CmdSet {
+	exe := v_exe() or { return cmd_err('找不到 V 编译器：请设置 VEXE 或把 v 加入 PATH') }
+	return one_cmd(cmd_argv([exe, 'version']))
+}
+
+// ---------- C3 ----------
+
+fn c3_translate(action string, opts map[string]OptValue, cmd Cmd) Trans {
+	mut t := Trans{}
+	for k in sorted_keys(opts) {
+		match k {
+			'verbose' { t.tool << '-v' }
+			'quiet' { t.tool << '-q' }
+			else {}
+		}
+	}
+	return t
+}
+
+fn c3_build(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', 'build']))
+}
+
+fn c3_run(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(Cmd{
+		argv:        ['c3c', 'run']
+		passthrough: ['--']
+	})
+}
+
+fn c3_test(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', 'test']))
+}
+
+fn c3_clean(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', 'clean']))
+}
+
+fn c3_check(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', '-C', 'build']))
+}
+
+fn c3_version(d string, args []string, opts map[string]OptValue) CmdSet {
+	return one_cmd(cmd_argv(['c3c', '--version']))
+}
+
 // ==========================================================================
 // 适配器注册表
 // ==========================================================================
@@ -2680,6 +2989,31 @@ fn make_actions() map[string]ActionSpec {
 	}
 }
 
+fn v_actions() map[string]ActionSpec {
+	return {
+		'build':   spec(v_build, v_translate, 'passthrough')
+		'run':     spec(v_run, v_translate, 'passthrough')
+		'test':    spec(v_test, v_translate, 'passthrough')
+		'clean':   spec(v_clean, null_translate, 'none')
+		'fmt':     spec(v_fmt, v_translate, 'passthrough')
+		'lint':    spec(v_lint, v_translate, 'passthrough')
+		'check':   spec(v_check, v_translate, 'passthrough')
+		'doc':     spec(v_doc, v_translate, 'passthrough')
+		'version': spec(v_version, null_translate, 'none')
+	}
+}
+
+fn c3_actions() map[string]ActionSpec {
+	return {
+		'build':   spec(c3_build, c3_translate, 'passthrough')
+		'run':     spec(c3_run, c3_translate, 'passthrough')
+		'test':    spec(c3_test, c3_translate, 'passthrough')
+		'clean':   spec(c3_clean, null_translate, 'none')
+		'check':   spec(c3_check, c3_translate, 'passthrough')
+		'version': spec(c3_version, null_translate, 'none')
+	}
+}
+
 fn adapters() []Adapter {
 	return [
 		Adapter{
@@ -2737,6 +3071,16 @@ fn adapters() []Adapter {
 			detect:  detect_make
 			actions: make_actions()
 		},
+		Adapter{
+			name:    'v'
+			detect:  detect_v
+			actions: v_actions()
+		},
+		Adapter{
+			name:    'c3'
+			detect:  detect_c3
+			actions: c3_actions()
+		},
 	]
 }
 
@@ -2761,6 +3105,7 @@ fn C.prctl(option int, ...) int
 fn C.read(fd int, buf voidptr, count usize) int
 fn C.close(fd int) int
 fn C.fcntl(fd int, cmd int, arg int) int
+fn C.write(fd int, buf voidptr, count usize) int
 fn C.chdir(path &char) int
 fn C.setenv(name &char, value &char, overwrite int) int
 fn C._exit(code int)
@@ -2833,6 +3178,21 @@ fn wait_status(status int) int {
 		return (status >> 8) & 0xff
 	}
 	return -(status & 0x7f)
+}
+
+fn read_all_fd(fd int) string {
+	mut buf := []u8{len: 4096}
+	mut out := []u8{}
+	for {
+		n := C.read(fd, voidptr(unsafe { &buf[0] }), 4096)
+		if n <= 0 {
+			break
+		}
+		for i in 0 .. n {
+			out << buf[i]
+		}
+	}
+	return out.bytestr()
 }
 
 fn pump_pair(out_fd int, err_fd int, prefix string, quiet bool, color bool) {
@@ -2968,6 +3328,8 @@ fn run_command(argv Argv, cwd string, cfg OutCfg, env_overrides []string) (int, 
 		}
 		cargv << unsafe { &char(nil) }
 		C.execvp(words[0].str, cargv.data)
+		msg := '命令不存在: ${words[0]}\n'
+		C.write(2, msg.str, usize(msg.len))
 		C._exit(127)
 	}
 	if prefix_mode {
@@ -2980,7 +3342,11 @@ fn run_command(argv Argv, cwd string, cfg OutCfg, env_overrides []string) (int, 
 	}
 	mut status := 0
 	C.waitpid(pid, &status, 0)
-	return wait_status(status), ''
+	code := wait_status(status)
+	if code == 127 && !argv.shell {
+		return 127, '命令不存在: ${words[0]}'
+	}
+	return code, ''
 }
 
 fn decide_mode(user string, n_ws int) string {
@@ -3356,9 +3722,24 @@ fn exec_plan(plan &WsPlan, out_cfg OutCfg, dry_run bool, env_overrides []string)
 	return code, err_text
 }
 
+// has_same_path reports several workspaces sharing one directory (mixed
+// languages). Their results must not stop each other by default.
+fn has_same_path(workspaces []Workspace) bool {
+	mut seen := map[string]bool{}
+	for w in workspaces {
+		p := os.real_path(w.path)
+		if p in seen {
+			return true
+		}
+		seen[p] = true
+	}
+	return false
+}
+
 fn run_all(action string, workspaces []Workspace, args []string, opts map[string]OptValue, extra []string, out_cfg OutCfg, dry_run bool, parallel bool, keep_going bool, env_overrides []string) []RunResult {
 	mut results := []RunResult{}
 	multi := workspaces.len > 1
+	effective_keep := keep_going || has_same_path(workspaces)
 	mut plans := []WsPlan{}
 	for i, ws in workspaces {
 		plans << prepare_ws(i, ws, action, args, opts, extra)
@@ -3368,40 +3749,54 @@ fn run_all(action string, workspaces []Workspace, args []string, opts map[string
 		// sequential while the workspaces run concurrently.
 		mut pids := []int{}
 		mut idxs := []int{}
+		mut err_fds := []int{}
 		for p in plans {
 			local := OutCfg{
 				mode:   out_cfg.mode
 				color:  out_cfg.color
 				quiet:  out_cfg.quiet
-				prefix: '[${p.label}] '
+				prefix: '${p.label} '
 			}
+			mut ep := [2]int{}
+			C.pipe(&ep[0])
 			pid := C.fork()
 			if pid == 0 {
+				C.close(ep[0])
 				C.setpgid(0, 0)
 				$if linux {
 					C.prctl(1, 9)
 				}
 				mut code := p.err
+				mut msg := p.msg
 				if p.err == 0 {
-					code, _ = exec_plan(&p, local, dry_run, env_overrides)
+					code, msg = exec_plan(&p, local, dry_run, env_overrides)
+				}
+				if msg != '' {
+					C.write(ep[1], msg.str, usize(msg.len))
 				}
 				C._exit(code)
 			}
 			if pid > 0 {
+				C.close(ep[1])
 				pids << pid
 				idxs << p.idx
+				err_fds << ep[0]
 			}
 		}
 		mut codes := map[int]int{}
+		mut errs := map[int]string{}
 		for i, pid in pids {
 			mut status := 0
 			C.waitpid(pid, &status, 0)
 			codes[idxs[i]] = wait_status(status)
+			errs[idxs[i]] = read_all_fd(err_fds[i])
+			C.close(err_fds[i])
 		}
 		for p in plans {
 			results << RunResult{
 				ws:   workspaces[p.idx]
 				code: codes[p.idx]
+				err:  errs[p.idx]
 			}
 		}
 	} else {
@@ -3423,7 +3818,7 @@ fn run_all(action string, workspaces []Workspace, args []string, opts map[string
 					err:  msg
 				}
 			}
-			if results.last().code != 0 && !keep_going {
+			if results.last().code != 0 && !effective_keep {
 				break
 			}
 		}
@@ -3586,6 +3981,8 @@ fn native_pm(lang string, d string) ?string {
 		'php' { return 'composer' }
 		'cmake' { return 'cmake' }
 		'make' { return 'make' }
+		'v' { return v_exe() or { 'v' } }
+		'c3' { return 'c3c' }
 		else { return none }
 	}
 }
@@ -3603,39 +4000,41 @@ fn cmd_x(ns XOpts, root string, workspaces []Workspace) int {
 	}
 	lang := ns.x_args[0]
 	native := ns.x_args[1..]
-	mut ws := Workspace{}
-	mut found := false
+	mut targets := []Workspace{}
 	for w in workspaces {
 		if w.adapter.name == lang {
-			ws = w
-			found = true
-			break
+			targets << w
 		}
 	}
-	if !found {
+	if targets.len == 0 {
 		eprintln("错误: 未找到语言 '${lang}'")
 		return 2
 	}
-	pm := native_pm(lang, ws.path) or {
-		eprintln('错误: ${lang} 无原生 CLI')
-		return 2
+	for ws in targets {
+		pm := native_pm(lang, ws.path) or {
+			eprintln('错误: ${lang} 无原生 CLI')
+			return 2
+		}
+		mut argv := [pm]
+		argv << native
+		eprintln('→ ${shlex_join(argv)}')
+		if ns.dry_run {
+			continue
+		}
+		code, msg := run_command(Argv{
+			words: argv
+		}, ws.path, OutCfg{
+			mode: 'passthrough'
+		}, [])
+		if msg != '' {
+			eprintln('错误: ${msg}')
+			return 127
+		}
+		if code != 0 {
+			return code
+		}
 	}
-	mut argv := [pm]
-	argv << native
-	eprintln('→ ${shlex_join(argv)}')
-	if ns.dry_run {
-		return 0
-	}
-	code, msg := run_command(Argv{
-		words: argv
-	}, ws.path, OutCfg{
-		mode: 'passthrough'
-	}, [])
-	if msg != '' {
-		eprintln('错误: ${msg}')
-		return 127
-	}
-	return code
+	return 0
 }
 
 // ==========================================================================
@@ -3660,7 +4059,7 @@ fn print_info(root string, workspaces []Workspace) {
 	println('检测到 ${workspaces.len} 个 workspace:')
 	for ws in workspaces {
 		reason := if ws.reasons.len > 0 { ws.reasons.join(', ') } else { '-' }
-		println('  ${ws.label():-22} ${ws.adapter.name:-12} score=${ws.score:-4} [${reason}]')
+		println('  ${ws.label():-22} ${ws.adapter.name:-12} score=${ws.score:-4} kind=${kind_label(ws.kind):-7} [${reason}]')
 	}
 	if workspaces.len > 1 {
 		println('')
@@ -4121,35 +4520,18 @@ fn real_main(argv_ []string) int {
 	det_root := if g.upward { upward_root(root, g.depth) } else { root }
 	mut workspaces := discover_workspaces(det_root, g.depth)
 	if g.lang != '' {
-		mut filtered := []Workspace{}
-		for w in workspaces {
-			if w.adapter.name == g.lang {
-				filtered << w
+		mut known := false
+		for a in adapters() {
+			if a.name == g.lang {
+				known = true
+				break
 			}
 		}
-		workspaces = filtered.clone()
-		if workspaces.len == 0 {
-			mut ad := Adapter{}
-			mut found := false
-			for a in adapters() {
-				if a.name == g.lang {
-					ad = a
-					found = true
-					break
-				}
-			}
-			if !found {
-				eprintln('错误: 不支持的语言: ${g.lang}')
-				return 2
-			}
-			workspaces = [Workspace{
-				path:    det_root
-				adapter: ad
-				score:   999
-				reasons: ['--lang']
-				rel:     '.'
-			}]
+		if !known {
+			eprintln('错误: 不支持的语言: ${g.lang}')
+			return 2
 		}
+		workspaces = filter_lang(workspaces, g.lang, det_root)
 	}
 	if g.only.len > 0 {
 		mut filtered := []Workspace{}
@@ -4250,18 +4632,40 @@ fn real_main(argv_ []string) int {
 	return 0
 }
 
+// filter_lang keeps the workspaces of lang. When none match and the adapter
+// exists, a synthetic workspace at root is returned, like the action path.
+fn filter_lang(workspaces []Workspace, lang string, root string) []Workspace {
+	if lang == '' {
+		return workspaces
+	}
+	mut out := []Workspace{}
+	for w in workspaces {
+		if w.adapter.name == lang {
+			out << w
+		}
+	}
+	if out.len > 0 {
+		return out
+	}
+	for a in adapters() {
+		if a.name == lang {
+			return [Workspace{
+				path:    root
+				adapter: a
+				score:   999
+				reasons: ['--lang']
+				rel:     '.'
+				kind:    detect_kind(lang, root)
+			}]
+		}
+	}
+	return out
+}
+
 fn resolve_workspaces(g GlobalOpts, root string) []Workspace {
 	det_root := if g.upward { upward_root(root, g.depth) } else { root }
 	mut workspaces := discover_workspaces(det_root, g.depth)
-	if g.lang != '' {
-		mut filtered := []Workspace{}
-		for w in workspaces {
-			if w.adapter.name == g.lang {
-				filtered << w
-			}
-		}
-		workspaces = filtered.clone()
-	}
+	workspaces = filter_lang(workspaces, g.lang, det_root)
 	if g.only.len > 0 {
 		mut filtered := []Workspace{}
 		for w in workspaces {
