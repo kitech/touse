@@ -430,3 +430,48 @@ fn test_form_engine_toggle_script() {
 	assert bigo_html.contains('id="bigo-detect"')
 	assert !bigo_js.contains("getElementsByTagName('input')")
 }
+
+fn test_engine_home() {
+	for id in bigo_engine_ids() {
+		home := bigo_engine_home(id)
+		assert home.starts_with('https://')
+		assert bigo_host_allowed(id, bigo_url_host(home))
+	}
+	assert bigo_engine_home('nope') == ''
+}
+
+fn test_warmup_scripts() {
+	state := new_bigo_html_state()
+	if !state.available() {
+		return
+	}
+	body := '<html><body><script>var a = 1;</script><script src="/x.js">ignored()</script><script type="application/ld+json">{"a":1}</script><script type="text/template"><div></div></script><script>var b = 2;</script></body></html>'
+	scripts := bigo_warmup_scripts(body, state)
+	assert scripts.len == 2
+	assert scripts[0].contains('var a = 1')
+	assert scripts[1].contains('var b = 2')
+}
+
+fn test_warmup_cookie_seed() {
+	jar := new_cookie_jar()
+	n := bigo_warmup_seed_cookies(jar, 'www.bing.com', '_EDGE_S=F; other=G; path=/; empty=')
+	assert n == 2
+	h := jar.header('www.bing.com')
+	assert h.contains('_EDGE_S=F')
+	assert h.contains('other=G')
+	assert !h.contains('path=')
+}
+
+fn test_warmup_run_js() {
+	cookie, err := bigo_warmup_run_js('https://example.test/', ['document.cookie = "a=1";'])
+	assert cookie == 'a=1'
+	assert err == ''
+	cookie2, err2 := bigo_warmup_run_js('https://example.test/', [
+		'document.cookie = "a=1"; document.cookie = "b=2"; localStorage.setItem("k", "v"); if (localStorage.getItem("k") !== "v") throw new Error("storage"); if (atob(btoa("abc")) !== "abc") throw new Error("base64"); var mo = new MutationObserver(function(){}); mo.observe(__warmNode("div")); mo.disconnect();',
+		'"use strict"; onload = function () {}; document.documentElement.dataset.missing.slice(1); localStorage.someKey.slice(1); new Intl.DateTimeFormat("en-US").resolvedOptions().locale; var d = document.createElement("div"); d.setAttribute("x", "1"); if (!d.attributes.getNamedItem("x")) { throw new Error("namedmap"); } new DOMParser().parseFromString("<p></p>"); if (new URL(".", location).pathname.slice(0, -1) === undefined) { throw new Error("url"); } document.currentScript.parentElement.getAttribute("x");',
+	])
+	assert cookie2 == 'a=1; b=2'
+	assert err2 == ''
+	_, jerr := bigo_warmup_run_js('https://example.test/', ['throw new Error("boom");'])
+	assert jerr.contains('boom')
+}

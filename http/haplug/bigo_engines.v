@@ -98,6 +98,21 @@ pub fn bigo_engine_host(id string) string {
 	return ''
 }
 
+// bigo_engine_home is the landing page opened before a search so the request
+// carries the cookies a browser would already have.
+pub fn bigo_engine_home(id string) string {
+	return match id {
+		'bing' { 'https://www.bing.com/' }
+		'google' { 'https://www.google.com/' }
+		'yandex' { 'https://yandex.com/' }
+		'ddg' { 'https://html.duckduckgo.com/' }
+		'ddg-lite' { 'https://lite.duckduckgo.com/' }
+		'brave' { 'https://search.brave.com/' }
+		'github' { 'https://github.com/' }
+		else { '' }
+	}
+}
+
 pub fn bigo_bing_urls(q string, rss bool) []string {
 	encoded := urllib.query_escape(q)
 	tail := if rss {

@@ -348,6 +348,35 @@ country site.
   modified.
 - Response bodies are capped at 2 MiB.
 
+## Warm-up
+
+Before each engine search, bigo opens the engine home page with the same
+cookie jar, runs up to 8 inline scripts from it with `touse/qjs` and a minimal
+DOM shim, and seeds `document.cookie` writes into the jar. The search request
+then carries that session state. Limits:
+
+```text
+8 scripts per page
+128 KB per script
+256 KB total
+```
+
+Warm-up is best effort: failures are ignored and never fail the search. In
+`mode=all` the seven home pages are opened in parallel, which costs extra
+bandwidth per search.
+
+```text
+bing      https://www.bing.com/
+google    https://www.google.com/
+yandex    https://yandex.com/
+ddg       https://html.duckduckgo.com/
+ddg-lite  https://lite.duckduckgo.com/
+brave     https://search.brave.com/
+github    https://github.com/
+```
+
+Scripts are not time-limited; only their size and count are capped.
+
 ## Fingerprint check
 
 `--fpcheck` is a standalone command line mode. It runs before any config or

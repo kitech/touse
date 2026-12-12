@@ -134,6 +134,7 @@ fn bigo_search(client &BigoClient, q string, engines []string) []BigoEngineResul
 
 fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, ch chan BigoEngineResult) {
 	sw := time.new_stopwatch()
+	warm := bigo_warmup(client, jar, engine)
 	mut r := match engine {
 		'bing' { bigo_search_bing(client, jar, q) }
 		'google' { bigo_search_google(client, jar, q) }
@@ -150,6 +151,7 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 			}
 		}
 	}
+	r.bytes += warm.bytes
 	r.elapsed_ms = sw.elapsed().milliseconds()
 	ch <- r
 }
@@ -434,10 +436,6 @@ fn bigo_search_brave(client &BigoClient, jar &CookieJar, q string) BigoEngineRes
 	mut r := BigoEngineResult{
 		engine: 'brave'
 		label:  'Brave'
-	}
-	// Warm up session cookies; a failure here must not fail the search.
-	if warm := client.fetch_raw('https://search.brave.com/', jar, bigo_user_agent) {
-		r.bytes += warm.bytes
 	}
 	mut f := client.fetch_raw(bigo_engine_url('brave', q, false), jar, bigo_user_agent) or {
 		r.err = err.msg()
