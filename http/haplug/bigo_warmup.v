@@ -9,13 +9,32 @@ import touse.qjs
 // the resulting cookies into the search request.
 struct BigoWarmup {
 mut:
-	bytes   int
-	scripts int
-	cookies int
-	err     string
+	bytes    int
+	scripts  int
+	cookies  int
+	js_ms    i64
+	js_lines int
+	err      string
+}
+
+// BigoWarmRun is the outcome of executing the collected scripts.
+struct BigoWarmRun {
+	cookie string
+	err    string
+	lines  int
+	ms     i64
+}
+
+// BigoWarmScript is one script of the home page in document order. External
+// entries keep the raw src; bigo_warmup_resolve makes it absolute.
+struct BigoWarmScript {
+	inline bool
+	text   string
+	url    string
 }
 
 const bigo_warm_script_count = 8
+const bigo_warm_external_count = 4
 const bigo_warm_script_max = 128 * 1024
 const bigo_warm_total_max = 256 * 1024
 const bigo_warm_js_seconds = 3
@@ -390,16 +409,18 @@ fn bigo_warmup(client &BigoClient, jar &CookieJar, engine string) BigoWarmup {
 		return w
 	}
 	w.scripts = scripts.len
-	cookie, js_err := bigo_warmup_run_js(home, scripts)
-	if js_err != '' {
-		w.err = js_err
-		eprintln('[bigo] warmup ${engine}: ${js_err}')
+	run := bigo_warmup_run_js(client, jar, home, scripts)
+	w.js_ms = run.ms
+	w.js_lines = run.lines
+	if run.err != '' {
+		w.err = run.err
+		eprintln('[bigo] warmup ${engine}: ${run.err}')
 	}
-	w.cookies = bigo_warmup_seed_cookies(jar, host, cookie)
+	w.cookies = bigo_warmup_seed_cookies(jar, host, run.cookie)
 	return w
 }
 
-fn bigo_warmup_scripts(html string, state &BigoHtmlState) []string {
+fn bigo_warmup_scripts(html string, state &BigoHtmlState) []BigoWarmScript {
 	if !state.available() {
 		return []
 	}
@@ -413,13 +434,26 @@ fn bigo_warmup_scripts(html string, state &BigoHtmlState) []string {
 	}
 	mut nodes := []htmpar.GumboNodeRef{}
 	bigo_html_find_tag(root, 'script', mut nodes, 0)
-	mut out := []string{}
+	mut out := []BigoWarmScript{}
 	mut total := 0
+	mut externals := 0
+	mut inline_count := 0
+	mut seen := map[string]bool{}
 	for n in nodes {
-		if n.attr('src') != '' {
+		if !bigo_warmup_script_type_ok(n.attr('type')) {
 			continue
 		}
-		if !bigo_warmup_script_type_ok(n.attr('type')) {
+		src := n.attr('src').trim_space()
+		if src != '' {
+			if externals >= bigo_warm_external_count || src in seen {
+				continue
+			}
+			seen[src] = true
+			externals++
+			out << BigoWarmScript{
+				inline: false
+				url:    src
+			}
 			continue
 		}
 		text := bigo_warmup_node_text(n)
@@ -430,15 +464,47 @@ fn bigo_warmup_scripts(html string, state &BigoHtmlState) []string {
 			continue
 		}
 		if total + text.len > bigo_warm_total_max {
-			break
+			continue
 		}
 		total += text.len
-		out << text
-		if out.len >= bigo_warm_script_count {
+		out << BigoWarmScript{
+			inline: true
+			text:   text
+		}
+		inline_count++
+		if inline_count >= bigo_warm_script_count {
 			break
 		}
 	}
 	return out
+}
+
+// bigo_warmup_resolve turns a script src into an absolute https URL without
+// touching its query string.
+fn bigo_warmup_resolve(page_url string, src string) string {
+	s := src.trim_space()
+	if s == '' {
+		return ''
+	}
+	low := s.to_lower()
+	if low.starts_with('https://') {
+		return s
+	}
+	if low.starts_with('http://') {
+		return ''
+	}
+	if s.starts_with('//') {
+		return '${bigo_url_scheme(page_url)}:${s}'
+	}
+	if s.starts_with('/') {
+		return '${bigo_url_origin(page_url)}${s}'
+	}
+	base := page_url.all_before('#').all_before('?')
+	dir := base.all_before_last('/')
+	if dir == '' {
+		dir = base
+	}
+	return '${dir}/${s}'
 }
 
 // bigo_warmup_script_type_ok keeps JSON-LD, templates and import maps out of
@@ -473,10 +539,12 @@ fn bigo_warmup_collect_text(n htmpar.GumboNodeRef, mut parts []string, depth int
 	}
 }
 
-fn bigo_warmup_run_js(page_url string, scripts []string) (string, string) {
+fn bigo_warmup_run_js(client &BigoClient, jar &CookieJar, page_url string, scripts []BigoWarmScript) BigoWarmRun {
 	rt := qjs.new_runtime()
 	if rt == 0 {
-		return '', 'qjs runtime failed'
+		return BigoWarmRun{
+			err: 'qjs runtime failed'
+		}
 	}
 	defer {
 		qjs.free_runtime(rt)
@@ -489,7 +557,9 @@ fn bigo_warmup_run_js(page_url string, scripts []string) (string, string) {
 	qjs.set_interrupt_handler(rt, voidptr(bigo_warm_interrupt), voidptr(&deadline))
 	ctx := qjs.new_context(rt)
 	if ctx == 0 {
-		return '', 'qjs context failed'
+		return BigoWarmRun{
+			err: 'qjs context failed'
+		}
 	}
 	defer {
 		qjs.free_context(ctx)
@@ -498,26 +568,69 @@ fn bigo_warmup_run_js(page_url string, scripts []string) (string, string) {
 	prelude := bigo_warm_js_prelude.replace('__PAGE_URL__', page_url).replace('__PAGE_HOST__',
 		bigo_url_host(page_url)).replace('__PAGE_ORIGIN__', bigo_url_origin(page_url)).replace('__PAGE_SEARCH__',
 		if qi := page_url.index('?') { page_url[qi..] } else { '' }).replace('__UA__', bigo_user_agent)
+	sw := time.new_stopwatch()
 	perr := bigo_qjs_eval(ctx, prelude, 'warm_prelude.js')
+	mut js_ms := sw.elapsed().milliseconds()
 	if perr != '' {
-		return '', 'prelude: ${perr}'
+		return BigoWarmRun{
+			err: 'prelude: ${perr}'
+			ms:  js_ms
+		}
 	}
 	mut errs := []string{}
+	mut total := 0
+	mut lines := 0
 	for i, script in scripts {
-		serr := bigo_warmup_eval(ctx, script, 'warm_${i}.js')
+		code := if script.inline {
+			script.text
+		} else {
+			url := bigo_warmup_resolve(page_url, script.url)
+			if url == '' {
+				errs << 'script ${i} (${script.url}): bad url'
+				continue
+			}
+			f := client.fetch_raw(url, jar, bigo_user_agent) or {
+				errs << 'script ${i} (${url}): ${err.msg()}'
+				continue
+			}
+			if f.status != 200 {
+				errs << 'script ${i} (${url}): http ${f.status}'
+				continue
+			}
+			f.body
+		}
+		if code.len > bigo_warm_script_max {
+			errs << 'script ${i}: too large'
+			continue
+		}
+		if total + code.len > bigo_warm_total_max {
+			continue
+		}
+		total += code.len
+		lines += code.split_into_lines().len
+		sw_script := time.new_stopwatch()
+		serr := bigo_warmup_eval(ctx, code, 'warm_${i}.js')
+		js_ms += sw_script.elapsed().milliseconds()
 		if serr != '' {
 			errs << 'script ${i}: ${serr}'
 		}
 	}
 	bigo_qjs_run_jobs(rt)
+	swt := time.new_stopwatch()
 	bigo_qjs_eval(ctx, 'window.__runTimers()', 'warm_timers.js')
+	js_ms += swt.elapsed().milliseconds()
 	bigo_qjs_run_jobs(rt)
 	cookie := bigo_qjs_eval_string(ctx, 'window.__cookie', 'warm_cookie.js') or { '' }
 	mut msg := errs.join('; ')
 	if msg.len > 512 {
 		msg = msg[..512] + '...'
 	}
-	return cookie, msg
+	return BigoWarmRun{
+		cookie: cookie
+		err:    msg
+		lines:  lines
+		ms:     js_ms
+	}
 }
 
 // bigo_warmup_eval is bigo_qjs_eval plus the exception stack, which names the

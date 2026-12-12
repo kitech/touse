@@ -447,9 +447,45 @@ fn test_warmup_scripts() {
 	}
 	body := '<html><body><script>var a = 1;</script><script src="/x.js">ignored()</script><script type="application/ld+json">{"a":1}</script><script type="text/template"><div></div></script><script>var b = 2;</script></body></html>'
 	scripts := bigo_warmup_scripts(body, state)
-	assert scripts.len == 2
-	assert scripts[0].contains('var a = 1')
-	assert scripts[1].contains('var b = 2')
+	assert scripts.len == 3
+	assert scripts[0].inline
+	assert scripts[0].text.contains('var a = 1')
+	assert !scripts[1].inline
+	assert scripts[1].url == '/x.js'
+	assert scripts[2].inline
+	assert scripts[2].text.contains('var b = 2')
+}
+
+fn test_warmup_external_scripts() {
+	state := new_bigo_html_state()
+	if !state.available() {
+		return
+	}
+	mut body := '<html><body>'
+	for i in 0 .. 6 {
+		body += '<script src="/s${i}.js"></script>'
+	}
+	body += '<script src="/s0.js"></script>'
+	body += '<script>var x = 1;</script>'
+	body += '</body></html>'
+	scripts := bigo_warmup_scripts(body, state)
+	mut externals := 0
+	for s in scripts {
+		if !s.inline {
+			externals++
+		}
+	}
+	assert externals == 4
+	assert scripts[0].url == '/s0.js'
+	assert scripts[scripts.len - 1].inline
+}
+
+fn test_warmup_resolve() {
+	assert bigo_warmup_resolve('https://www.bing.com/', 'https://cdn.x/a.js') == 'https://cdn.x/a.js'
+	assert bigo_warmup_resolve('https://www.bing.com/', '//cdn.x/a.js') == 'https://cdn.x/a.js'
+	assert bigo_warmup_resolve('https://www.bing.com/rp', '/a.js') == 'https://www.bing.com/a.js'
+	assert bigo_warmup_resolve('https://www.bing.com/rp/x.html', 'a.js') == 'https://www.bing.com/rp/a.js'
+	assert bigo_warmup_resolve('https://www.bing.com/', 'http://cdn.x/a.js') == ''
 }
 
 fn test_warmup_cookie_seed() {
@@ -462,16 +498,52 @@ fn test_warmup_cookie_seed() {
 	assert !h.contains('path=')
 }
 
-fn test_warmup_run_js() {
-	cookie, err := bigo_warmup_run_js('https://example.test/', ['document.cookie = "a=1";'])
-	assert cookie == 'a=1'
-	assert err == ''
-	cookie2, err2 := bigo_warmup_run_js('https://example.test/', [
-		'document.cookie = "a=1"; document.cookie = "b=2"; localStorage.setItem("k", "v"); if (localStorage.getItem("k") !== "v") throw new Error("storage"); if (atob(btoa("abc")) !== "abc") throw new Error("base64"); var mo = new MutationObserver(function(){}); mo.observe(__warmNode("div")); mo.disconnect();',
-		'"use strict"; onload = function () {}; document.documentElement.dataset.missing.slice(1); localStorage.someKey.slice(1); new Intl.DateTimeFormat("en-US").resolvedOptions().locale; var d = document.createElement("div"); d.setAttribute("x", "1"); if (!d.attributes.getNamedItem("x")) { throw new Error("namedmap"); } new DOMParser().parseFromString("<p></p>"); if (new URL(".", location).pathname.slice(0, -1) === undefined) { throw new Error("url"); } document.currentScript.parentElement.getAttribute("x");',
+fn test_render_engine_js_stats() {
+	html := bigo_render_results([
+		BigoEngineResult{
+			engine:       'bing'
+			label:        'Bing'
+			elapsed_ms:   100
+			bytes:        2048
+			warm_scripts: 3
+			warm_ms:      45
+			warm_lines:   120
+			results:      [BigoResult{ title: 'T', url: 'https://example.com/' }]
+		},
 	])
-	assert cookie2 == 'a=1; b=2'
-	assert err2 == ''
-	_, jerr := bigo_warmup_run_js('https://example.test/', ['throw new Error("boom");'])
-	assert jerr.contains('boom')
+	assert html.contains('js 3/45 ms/120 lines')
+}
+
+fn test_warmup_run_js() {
+	client := new_bigo_client(BigoOptions{})
+	jar := new_cookie_jar()
+	run := bigo_warmup_run_js(client, jar, 'https://example.test/', [
+		BigoWarmScript{
+			inline: true
+			text:   'document.cookie = "a=1";'
+		},
+	])
+	assert run.cookie == 'a=1'
+	assert run.err == ''
+	assert run.lines == 1
+	run2 := bigo_warmup_run_js(client, jar, 'https://example.test/', [
+		BigoWarmScript{
+			inline: true
+			text:   'document.cookie = "a=1"; document.cookie = "b=2"; localStorage.setItem("k", "v"); if (localStorage.getItem("k") !== "v") throw new Error("storage"); if (atob(btoa("abc")) !== "abc") throw new Error("base64"); var mo = new MutationObserver(function(){}); mo.observe(__warmNode("div")); mo.disconnect();'
+		},
+		BigoWarmScript{
+			inline: true
+			text:   '"use strict"; onload = function () {}; document.documentElement.dataset.missing.slice(1); localStorage.someKey.slice(1); new Intl.DateTimeFormat("en-US").resolvedOptions().locale; var d = document.createElement("div"); d.setAttribute("x", "1"); if (!d.attributes.getNamedItem("x")) { throw new Error("namedmap"); } new DOMParser().parseFromString("<p></p>"); if (new URL(".", location).pathname.slice(0, -1) === undefined) { throw new Error("url"); } document.currentScript.parentElement.getAttribute("x");'
+		},
+	])
+	assert run2.cookie == 'a=1; b=2'
+	assert run2.err == ''
+	assert run2.lines == 2
+	run3 := bigo_warmup_run_js(client, jar, 'https://example.test/', [
+		BigoWarmScript{
+			inline: true
+			text:   'throw new Error("boom");'
+		},
+	])
+	assert run3.err.contains('boom')
 }

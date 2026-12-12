@@ -23,13 +23,16 @@ pub:
 // BigoEngineResult is the per-engine outcome shown on the result page.
 pub struct BigoEngineResult {
 pub mut:
-	engine     string
-	label      string
-	results    []BigoResult
-	err        string
-	elapsed_ms i64
-	bytes      int
-	fallback   bool
+	engine       string
+	label        string
+	results      []BigoResult
+	err          string
+	elapsed_ms   i64
+	bytes        int
+	fallback     bool
+	warm_scripts int
+	warm_ms      i64
+	warm_lines   int
 }
 
 pub fn bigo_engine_list() []BigoEngine {
@@ -103,7 +106,7 @@ pub fn bigo_engine_host(id string) string {
 pub fn bigo_engine_home(id string) string {
 	return match id {
 		'bing' { 'https://www.bing.com/' }
-		'google' { 'https://www.google.com/' }
+		'google' { 'https://www.google.com/ncr' }
 		'yandex' { 'https://yandex.com/' }
 		'ddg' { 'https://html.duckduckgo.com/' }
 		'ddg-lite' { 'https://lite.duckduckgo.com/' }

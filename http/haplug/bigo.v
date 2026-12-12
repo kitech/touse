@@ -152,6 +152,9 @@ fn bigo_run_engine(client &BigoClient, jar &CookieJar, q string, engine string, 
 		}
 	}
 	r.bytes += warm.bytes
+	r.warm_scripts = warm.scripts
+	r.warm_ms = warm.js_ms
+	r.warm_lines = warm.js_lines
 	r.elapsed_ms = sw.elapsed().milliseconds()
 	ch <- r
 }

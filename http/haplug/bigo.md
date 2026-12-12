@@ -37,8 +37,9 @@ stats -> bigo -> admin -> store
 ```
 
 Each engine heading shows its backend elapsed time and downloaded bytes, even
-when the engine returns an error. A summary line shows the slowest engine time
-and total downloaded bytes.
+when the engine returns an error. The `js n/ms/lines` part is the warm-up:
+number of scripts, total JavaScript execution time and total source lines. A
+summary line shows the slowest engine time and total downloaded bytes.
 
 ## CLI
 
@@ -351,12 +352,15 @@ country site.
 ## Warm-up
 
 Before each engine search, bigo opens the engine home page with the same
-cookie jar, runs up to 8 inline scripts from it with `touse/qjs` and a minimal
-DOM shim, and seeds `document.cookie` writes into the jar. The search request
-then carries that session state. Limits:
+cookie jar, runs its scripts in document order with `touse/qjs` and a minimal
+DOM shim, and seeds `document.cookie` writes into the jar. Both inline scripts
+and linked `<script src>` files are executed; linked files are downloaded with
+the same jar (https only). The search request then carries that session state.
+Limits:
 
 ```text
-8 scripts per page
+8 inline scripts per page
+4 linked scripts per page
 128 KB per script
 256 KB total
 ```
@@ -367,7 +371,7 @@ bandwidth per search.
 
 ```text
 bing      https://www.bing.com/
-google    https://www.google.com/
+google    https://www.google.com/ncr
 yandex    https://yandex.com/
 ddg       https://html.duckduckgo.com/
 ddg-lite  https://lite.duckduckgo.com/

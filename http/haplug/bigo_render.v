@@ -99,11 +99,16 @@ fn bigo_render_results(results []BigoEngineResult) string {
 	for r in results {
 		out += '<div class="bigo-engine">'
 		out += '<h2>${bigo_html_escape(r.label)}'
+		js := if r.warm_scripts > 0 {
+			', js ${r.warm_scripts}/${r.warm_ms} ms/${r.warm_lines} lines'
+		} else {
+			''
+		}
 		if r.err != '' {
-			out += ' <span class="bigo-meta">error, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}</span>'
+			out += ' <span class="bigo-meta">error, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}${js}</span>'
 		} else {
 			fallback := if r.fallback { ', HTML fallback' } else { '' }
-			out += ' <span class="bigo-meta">${r.results.len} results, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}${fallback}</span>'
+			out += ' <span class="bigo-meta">${r.results.len} results, ${r.elapsed_ms} ms, ${bigo_format_bytes(r.bytes)}${js}${fallback}</span>'
 		}
 		out += '</h2>'
 		if r.err != '' {
