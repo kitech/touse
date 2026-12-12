@@ -84,6 +84,12 @@ fn bigo_google_has_container(body string) bool {
 	return low.contains('id="rso"') || low.contains('id="search"')
 }
 
+fn bigo_google_sorry(body string) bool {
+	low := body.to_lower()
+	return low.contains('/sorry/') || low.contains('sorry.google.com')
+		|| low.contains('unusual traffic') || low.contains('recaptcha')
+}
+
 fn bigo_html_has_class(n htmpar.GumboNodeRef, class string) bool {
 	if n.is_nil() {
 		return false

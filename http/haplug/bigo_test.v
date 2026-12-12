@@ -111,6 +111,12 @@ fn test_google_container() {
 	assert bigo_google_has_container('<div id="search">x</div>')
 }
 
+fn test_google_sorry() {
+	assert bigo_google_sorry('https://www.google.com/sorry/index?continue=x')
+	assert bigo_google_sorry('Our systems have detected unusual traffic')
+	assert !bigo_google_sorry('<div id="rso">results</div>')
+}
+
 fn test_format_bytes() {
 	assert bigo_format_bytes(0) == '0 B'
 	assert bigo_format_bytes(1023) == '1023 B'
@@ -138,4 +144,12 @@ fn test_brave_html() {
 	assert rs[0].url == 'https://search.brave.com/go/v1/abc'
 	assert rs[0].source == 'https://example.com'
 	assert rs[0].snippet.contains('Snippet')
+}
+
+fn test_google_js_qjs() {
+	body := '<html><body><script>document.cookie="SG_SS=test; path=/"; location.replace("/search?q=x&sei=1");</script></body></html>'
+	r := bigo_google_js_solve(body, 'https://www.google.com/search?q=x')
+	assert r.ok
+	assert r.sg_ss == 'test'
+	assert r.redirect.contains('/search?q=x')
 }

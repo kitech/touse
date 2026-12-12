@@ -141,6 +141,21 @@ No full-page link scan is performed. A page without `id="rso"` or
 google returned no result container
 ```
 
+The `enablejs` page is Google SearchGuard/BotGuard. bigo tries to execute its
+inline scripts with `touse/qjs` and a minimal browser shim. The shim supplies
+`window`, `document`, `location`, `navigator`, `screen`, `performance`,
+`trustedTypes`, storage, timers, and Google's `google` object. It captures the
+`SG_SS` cookie and the challenge redirect, then retries once with `curlv`.
+
+If Google responds with `/sorry/index`, `unusual traffic`, or reCAPTCHA, bigo
+reports:
+
+```text
+google sorry/captcha
+```
+
+It does not attempt to solve the captcha.
+
 ### Yandex
 
 ```text

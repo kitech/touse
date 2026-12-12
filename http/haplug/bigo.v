@@ -253,7 +253,8 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 		label:  'Google'
 	}
 	f := client.fetch(bigo_engine_url('google', q, false), jar) or {
-		r.err = err.msg()
+		msg := err.msg()
+		r.err = if bigo_google_sorry(msg) { 'google sorry/captcha' } else { msg }
 		return r
 	}
 	r.bytes = f.bytes
@@ -263,6 +264,53 @@ fn bigo_search_google(client &BigoClient, jar &CookieJar, q string) BigoEngineRe
 	}
 	reason := bigo_block_reason('google', f.body)
 	if reason != '' {
+		if reason.contains('JavaScript') {
+			js := bigo_google_js_solve(f.body, bigo_engine_url('google', q, false))
+			if js.ok {
+				if js.sg_ss != '' {
+					jar.seed('google.com', 'SG_SS', js.sg_ss)
+				}
+				retry_url := if js.redirect != '' {
+					js.redirect
+				} else {
+					bigo_engine_url('google', q, false)
+				}
+				f2 := client.fetch(retry_url, jar) or {
+					msg := err.msg()
+					if bigo_google_sorry(msg) {
+						r.err = '${reason}; qjs retry: google sorry/captcha'
+					} else {
+						r.err = '${reason}; qjs retry: ${msg}'
+					}
+					return r
+				}
+				r.bytes += f2.bytes
+				if f2.status == 202 {
+					r.err = '${reason}; qjs retry: challenge required (202)'
+					return r
+				}
+				if bigo_google_sorry(f2.body) {
+					r.err = '${reason}; qjs retry: google sorry/captcha'
+					return r
+				}
+				reason2 := bigo_block_reason('google', f2.body)
+				if reason2 != '' {
+					r.err = '${reason}; qjs retry: ${reason2}'
+					return r
+				}
+				if bigo_google_has_container(f2.body) {
+					results := bigo_parse_google_html(f2.body, client.html) or { []BigoResult{} }
+					if results.len > 0 {
+						r.results = results
+						return r
+					}
+				}
+				r.err = '${reason}; qjs retry did not produce results'
+				return r
+			}
+			r.err = '${reason}; qjs: ${js.err}'
+			return r
+		}
 		r.err = reason
 		return r
 	}
