@@ -78,7 +78,7 @@ Only English main-site endpoints are used. Country redirects are rejected.
 
 | Engine | Endpoint |
 |---|---|
-| Bing | `https://www2.bing.com/search` |
+| Bing | `https://www.bing.com/search` |
 | Google | `https://www.google.com/search` |
 | Yandex | `https://yandex.com/search/` |
 | DuckDuckGo | `https://html.duckduckgo.com/html/` |
@@ -91,19 +91,19 @@ Only English main-site endpoints are used. Country redirects are rejected.
 Primary path is RSS:
 
 ```text
-https://www2.bing.com/search?format=rss&q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US
+https://www.bing.com/search?format=rss&q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&mkt=en-US&adlt=off
 ```
 
 Fallback host:
 
 ```text
-https://www.bing.com/search?...
+https://www2.bing.com/search?...
 ```
 
 HTML fallback:
 
 ```text
-https://www2.bing.com/search?q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE
+https://www.bing.com/search?q=<q>&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE&mkt=en-US&adlt=off
 ```
 
 Bing seed cookies are not set. In testing, `ENSEARCH=BENVER=1` caused Bing to
@@ -114,8 +114,9 @@ returns zero items. Bing needs `form=QBRE` to return its normal result page;
 without it Bing may serve a no-results template. A Bing HTML page containing
 `There are no results` or `class="b_no"` is reported as `no results`, but only
 when no `class="b_algo"` result block is present. Both HTML hosts are tried in
-order (`www2.bing.com`, then `www.bing.com`), because one host may serve the
-no-results template while the other still answers.
+order (`www.bing.com`, then `www2.bing.com`), because one host may serve the
+no-results template while the other still answers. The `mkt=en-US&adlt=off`
+parameters are Bing's recommended market and safe-search settings.
 
 If `li.b_algo` is missing but `#b_results` contains `li > h2 > a` blocks, bigo
 uses that structural fallback to handle Bing class renames. Challenge markers
@@ -123,7 +124,8 @@ such as `challenge/verify`, `verifyEndpoint`, and `captchaSuccessPostMessage`
 are reported as `bing challenge required`.
 
 Bing result links may be `https://www.bing.com/ck/a?...` redirects. The parser
-keeps those links and shows the `cite` text as the source label.
+decodes the `u=a1<base64url>` parameter to the real target and shows the
+`cite` text as the source label. If decoding fails the redirect link is kept.
 
 If the first Bing HTML attempt returns zero results, bigo retries once with the
 NetSurf user agent:
@@ -137,8 +139,11 @@ This matches the browser that was verified against the same proxy exit.
 ### Google
 
 ```text
-https://www.google.com/search?q=<q>&hl=en&gl=us&pws=0&gws_rd=cr
+https://www.google.com/search?q=<q>&hl=en&gl=us&pws=0&gws_rd=cr&sca_esv=1&adtest=on&adtest-useragent=SAMSUNG-GT-S5230&adtest=preview
 ```
+
+`sca_esv=1` and the `adtest` parameters follow SearXNG's Google engine: they
+often avoid the JavaScript challenge and return direct result links.
 
 Seed cookie:
 
@@ -177,7 +182,7 @@ It does not attempt to solve the captcha.
 ### Yandex
 
 ```text
-https://yandex.com/search/?text=<q>&lang=en&lr=84
+https://yandex.com/search/?text=<q>&lang=en&lr=84&tmpl_version=releases&web=1&frame=1&searchid=3131712
 ```
 
 reCAPTCHA / `showcaptchafast` is reported as-is:
@@ -210,6 +215,11 @@ blocked by anomaly check
 
 The `ddg-lite` engine below uses the lite endpoint with the curl-impersonate
 build; plain libcurl still receives the anomaly page there.
+
+Before searching, bigo posts the html search form (`q=<q>&b=`) with
+`Content-Type: application/x-www-form-urlencoded`, a same-origin `Referer` and
+the cookies `kl=en-us; df=m`, as SearXNG does; if the POST yields no results
+the GET above is still tried.
 
 ### DuckDuckGo Lite
 
@@ -266,6 +276,12 @@ cookies, then on `429` waits for a bounded `Retry-After` (or
 `X-RateLimit-Reset`) delay and retries once. A second `429` is reported as
 `rate limited (429), retried once`; header or user agent changes do not help
 with this limit.
+
+Before the request bigo seeds the same cookies SearXNG sets for Brave:
+
+```text
+useLocation=0  country=us  ui_lang=en-us  summarizer=0  safesearch=off
+```
 
 ### GitHub
 

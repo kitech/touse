@@ -1,5 +1,6 @@
 module haplug
 
+import encoding.base64
 import sync
 import touse.htmpar
 
@@ -226,7 +227,7 @@ fn bigo_parse_bing_block(block htmpar.GumboNodeRef, mut out []BigoResult, mut se
 		title_node = n
 	}
 	a := bigo_html_pick_link(block, title_node) or { return }
-	url := bigo_html_link_url(a, 'https://www.bing.com/')
+	url := bigo_bing_decode_url(bigo_html_link_url(a, 'https://www.bing.com/'))
 	if url == '' {
 		return
 	}
@@ -250,6 +251,23 @@ fn bigo_parse_bing_block(block htmpar.GumboNodeRef, mut out []BigoResult, mut se
 		snippet: snippet
 		source:  source
 	})
+}
+
+// bigo_bing_decode_url unwraps the https://www.bing.com/ck/a?... redirect,
+// whose u=a1<base64url> parameter is the real target.
+fn bigo_bing_decode_url(url string) string {
+	if !url.starts_with('https://www.bing.com/ck/a?') {
+		return url
+	}
+	u := bigo_query_param(url, 'u')
+	if !u.starts_with('a1') {
+		return url
+	}
+	target := base64.url_decode_str(u[2..]).trim_space()
+	if target == '' || (!target.starts_with('http://') && !target.starts_with('https://')) {
+		return url
+	}
+	return bigo_clean_url(target)
 }
 
 fn bigo_parse_bing_html(body string, state &BigoHtmlState) ![]BigoResult {

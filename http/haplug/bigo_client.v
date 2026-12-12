@@ -71,6 +71,15 @@ fn (c &BigoClient) fetch(url string, jar &CookieJar) !BigoFetch {
 // applying any status policy. Engines that handle rate limiting themselves
 // (brave) use it; everything else uses fetch_ua.
 fn (c &BigoClient) fetch_raw(url string, jar &CookieJar, ua string) !BigoFetch {
+	return c.fetch_raw_req(url, jar, ua, 'get', '')
+}
+
+// fetch_raw_post sends an urlencoded form body through the same pipeline.
+fn (c &BigoClient) fetch_raw_post(url string, jar &CookieJar, ua string, data string) !BigoFetch {
+	return c.fetch_raw_req(url, jar, ua, 'post', data)
+}
+
+fn (c &BigoClient) fetch_raw_req(url string, jar &CookieJar, ua string, method string, data string) !BigoFetch {
 	c.ensure_init()
 	mut u := curlv.new()
 	defer {
@@ -89,12 +98,21 @@ fn (c &BigoClient) fetch_raw(url string, jar &CookieJar, ua string) !BigoFetch {
 	u.header('sec-ch-ua', '"Chromium";v="131", "Not_A Brand";v="24"')
 	u.header('sec-ch-ua-mobile', '?0')
 	u.header('sec-ch-ua-platform', '"Windows"')
+	if method == 'post' {
+		u.refer('${bigo_url_origin(url)}/')
+		u.header('Content-Type', 'application/x-www-form-urlencoded')
+		u.data_field(data)
+	}
 	ck := jar.header(bigo_url_host(url))
 	if ck != '' {
 		u.cookie(ck)
 	}
 	c.set_curl_options(u)
-	res := u.get() or { return error('request failed: ${err.msg()}') }
+	res := if method == 'post' {
+		u.post() or { return error('request failed: ${err.msg()}') }
+	} else {
+		u.get() or { return error('request failed: ${err.msg()}') }
+	}
 	jar.update(bigo_url_host(url), res.headers)
 	body := if res.data.len > bigo_max_body {
 		res.data[..bigo_max_body]

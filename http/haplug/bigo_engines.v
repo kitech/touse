@@ -40,7 +40,7 @@ pub fn bigo_engine_list() []BigoEngine {
 		BigoEngine{
 			id:    'bing'
 			label: 'Bing'
-			host:  'www2.bing.com'
+			host:  'www.bing.com'
 		},
 		BigoEngine{
 			id:    'google'
@@ -119,13 +119,13 @@ pub fn bigo_engine_home(id string) string {
 pub fn bigo_bing_urls(q string, rss bool) []string {
 	encoded := urllib.query_escape(q)
 	tail := if rss {
-		'format=rss&q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US'
+		'format=rss&q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&mkt=en-US&adlt=off'
 	} else {
-		'q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE'
+		'q=${encoded}&ensearch=1&setmkt=en-US&setlang=en-US&cc=US&form=QBRE&mkt=en-US&adlt=off'
 	}
 	return [
-		'https://www2.bing.com/search?${tail}',
 		'https://www.bing.com/search?${tail}',
+		'https://www2.bing.com/search?${tail}',
 	]
 }
 
@@ -136,10 +136,10 @@ pub fn bigo_engine_url(id string, q string, rss bool) string {
 			return bigo_bing_urls(q, rss)[0]
 		}
 		'google' {
-			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&pws=0&gws_rd=cr'
+			return 'https://www.google.com/search?q=${encoded}&hl=en&gl=us&pws=0&gws_rd=cr&sca_esv=1&adtest=on&adtest-useragent=SAMSUNG-GT-S5230&adtest=preview'
 		}
 		'yandex' {
-			return 'https://yandex.com/search/?text=${encoded}&lang=en&lr=84'
+			return 'https://yandex.com/search/?text=${encoded}&lang=en&lr=84&tmpl_version=releases&web=1&frame=1&searchid=3131712'
 		}
 		'ddg' {
 			return 'https://html.duckduckgo.com/html/?q=${encoded}&kl=us-en'

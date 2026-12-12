@@ -1,5 +1,6 @@
 module haplug
 
+import net.urllib
 import time
 import touse.http
 
@@ -385,11 +386,25 @@ fn bigo_search_ddg(client &BigoClient, jar &CookieJar, q string) BigoEngineResul
 		engine: 'ddg'
 		label:  'DuckDuckGo'
 	}
+	jar.seed('html.duckduckgo.com', 'kl', 'en-us')
+	jar.seed('html.duckduckgo.com', 'df', 'm')
+	// SearXNG posts the html search form; POST is tried first and GET stays
+	// as the fallback.
+	post := client.fetch_raw_post(bigo_engine_url('ddg', q, false).all_before('?'), jar,
+		bigo_user_agent, 'q=${urllib.query_escape(q)}&b=') or { BigoFetch{} }
+	r.bytes += post.bytes
+	if post.status == 200 {
+		post_results := bigo_parse_ddg_html(post.body, client.html) or { []BigoResult{} }
+		if post_results.len > 0 {
+			r.results = post_results
+			return r
+		}
+	}
 	f := client.fetch(bigo_engine_url('ddg', q, false), jar) or {
 		r.err = err.msg()
 		return r
 	}
-	r.bytes = f.bytes
+	r.bytes += f.bytes
 	if f.status == 202 {
 		r.err = 'blocked by anomaly check'
 		return r
@@ -440,6 +455,12 @@ fn bigo_search_brave(client &BigoClient, jar &CookieJar, q string) BigoEngineRes
 		engine: 'brave'
 		label:  'Brave'
 	}
+	// SearXNG sets the same cookies before its Brave request.
+	jar.seed('search.brave.com', 'useLocation', '0')
+	jar.seed('search.brave.com', 'country', 'us')
+	jar.seed('search.brave.com', 'ui_lang', 'en-us')
+	jar.seed('search.brave.com', 'summarizer', '0')
+	jar.seed('search.brave.com', 'safesearch', 'off')
 	mut f := client.fetch_raw(bigo_engine_url('brave', q, false), jar, bigo_user_agent) or {
 		r.err = err.msg()
 		return r

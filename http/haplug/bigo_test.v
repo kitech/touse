@@ -1,20 +1,28 @@
 module haplug
 
 fn test_bing_hosts() {
-	assert bigo_engine_host('bing') == 'www2.bing.com'
+	assert bigo_engine_host('bing') == 'www.bing.com'
 	assert bigo_host_allowed('bing', 'www2.bing.com')
 	assert bigo_host_allowed('bing', 'www.bing.com')
 	assert !bigo_host_allowed('bing', 'cn.bing.com')
 	urls := bigo_bing_urls('vlang', true)
 	assert urls.len == 2
-	assert urls[0].starts_with('https://www2.bing.com/')
-	assert urls[1].starts_with('https://www.bing.com/')
+	assert urls[0].starts_with('https://www.bing.com/')
+	assert urls[1].starts_with('https://www2.bing.com/')
 	assert urls[0].contains('format=rss')
 	assert urls[0].contains('ensearch=1')
+	assert urls[0].contains('mkt=en-US')
+	assert urls[0].contains('adlt=off')
 	html_urls := bigo_bing_urls('vlang', false)
 	assert html_urls[0].contains('form=QBRE')
 	assert html_urls[1].contains('form=QBRE')
 	assert bigo_bing_netsurf_user_agent.contains('NetSurf')
+}
+
+fn test_bing_decode_url() {
+	assert bigo_bing_decode_url('https://www.bing.com/ck/a?!&&u=a1aHR0cHM6Ly92bGFuZy5pby8') == 'https://vlang.io/'
+	assert bigo_bing_decode_url('https://example.com/x') == 'https://example.com/x'
+	assert bigo_bing_decode_url('https://www.bing.com/ck/a?u=bad') == 'https://www.bing.com/ck/a?u=bad'
 }
 
 fn test_google_enablejs() {
