@@ -17,7 +17,7 @@ $if android {
 
 struct C.MisskeyClient {}
 
-fn C.strncpy(&char, charptr, int) &char
+// fn C.strncpy(&char, &char, i32) &char
 
 fn C.misskey_client_new(host charptr) &C.MisskeyClient
 fn C.misskey_client_free(client &C.MisskeyClient)

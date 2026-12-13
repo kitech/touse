@@ -151,9 +151,9 @@ pub fn (e Engine) add(req Request, cb Callback) ! {
         body: 0
         headers: 0
     }
-    creq.url = req.url.str
-    creq.method = req.method.str
-    creq.body = req.body.str
+    creq.url = &C.char(req.url.str)
+    creq.method = &C.char(req.method.str)
+    creq.body = &C.char(req.body.str)
     creq.body_len = req.body_len
     creq.timeout_ms = req.timeout_ms
     creq.connect_timeout_ms = req.connect_timeout_ms

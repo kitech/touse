@@ -83,7 +83,7 @@ pub fn (o &Oai) models() ![]Model {
 
     res := uo.get() !
 
-    jso := json.decode(Object, res.data) !
+    jso := jsonx.decode[Object](res.data) !
     return jso.data
 }
 
@@ -109,7 +109,7 @@ pub fn (o &Oai) chat_with_model(prompt string, model string) !Resp {
     req := Req {sess_id: o.sess_id, pmsg_id: o.pmsg_id}
     req.model = model
     req.messages << Message{content: prompt}
-    data := json.encode(req)
+    data := jsonx.encode(req)
 
     uo := curlv.new()
     uo.url(o.host+chat_path)
@@ -118,10 +118,10 @@ pub fn (o &Oai) chat_with_model(prompt string, model string) !Resp {
 
     res := uo.post() !
     if res.stcode!=200 {
-        err := json.decode(Error1, res.data) !
+        err := jsonx.decode[Error1](res.data) !
         return errorwc(err.error, res.stcode)
     }
-    jso := json.decode(Resp, res.data) !
+    jso := jsonx.decode[Resp](res.data) !
     if jso.id != '' && jso.id != o.sess_id {
         // not save here, outer save and pass in
         // include sess_id and pmsg_id

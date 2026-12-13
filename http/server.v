@@ -544,7 +544,7 @@ fn run_handler(h Handler, mut req Request, mut res Response) {
 	h(mut req, mut res) or {
 		eprintln('http: handler ${req.method} ${req.path} failed: ${err}')
 		res.headers = map[string]string{}
-		if err is JsonBodyError {
+		if mut err is JsonBodyError {
 			res.set_status(400)
 			res.text('invalid json body\n')
 		} else {

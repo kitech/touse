@@ -45,12 +45,25 @@ fn resolve_listen_addrs(host string, port int) ![]net.Addr {
 	}
 	nh := normalize_listen_host(h)
 	mut v4 := [4]u8{}
-	if C.inet_pton(net.AddrFamily.ip, nh.str, voidptr(&v4)) == 1 {
+	$if $d('vc503', false) {
+		if C.inet_pton(i32(net.AddrFamily.ip), nh.str, voidptr(&v4)) == 1 {
+			return [net.new_ip(u16(port), v4)]
+		}
+	} $else {
+		if C.inet_pton(net.AddrFamily.ip, nh.str, voidptr(&v4)) == 1 {
 		return [net.new_ip(u16(port), v4)]
+		}
 	}
+	
 	mut v6 := [16]u8{}
+	$if $d('vc503', false) {
+	if C.inet_pton(i32(net.AddrFamily.ip6), nh.str, voidptr(&v6)) == 1 {
+		return [net.new_ip6(u16(port), v6)]
+	}
+	} $else {
 	if C.inet_pton(net.AddrFamily.ip6, nh.str, voidptr(&v6)) == 1 {
 		return [net.new_ip6(u16(port), v6)]
+	}	
 	}
 	return resolve_hostname(nh, port)
 }
@@ -98,7 +111,12 @@ fn normalize_listen_host(host string) string {
 }
 
 fn open_tcp_listener(addr &net.Addr, backlog int) !int {
-	fd := C.socket(addr.family(), net.SocketType.tcp, 0)
+	fd := 0
+	$if $d('vc503', false) {
+	fd = C.socket(i32(addr.family()), i32(net.SocketType.tcp), 0)
+	} $else {
+	fd = C.socket(addr.family(), net.SocketType.tcp, 0)
+	}
 	if fd < 0 {
 		return error('http: socket() failed (${net.error_code()})')
 	}

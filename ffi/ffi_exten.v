@@ -379,7 +379,7 @@ pub mut:
 // return ffi data
 pub fn get_anyer_data(arg Anyer) voidptr {
     ptr := unsafe { &Itfacein(voidptr(&arg)) }
-    if arg is string {
+    if mut arg is string {
       //  return arg.str
     }
     return ptr.ptr

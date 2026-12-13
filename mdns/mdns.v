@@ -130,7 +130,7 @@ fn C.ip_address_to_string(...voidptr) String
 
 fn C.mdns_socket_open_ipv4(voidptr) int
 fn C.mdns_htons(voidptr) u16
-fn C.htons(voidptr) u16
+fn C.htons(u16) u16
 
 // udp4://*:5353 for multicast service
 fn socket_open_service() int {

@@ -1,6 +1,7 @@
 module netut
 
 import json
+import vcp.json as jsonx
 
 // 使用C99编写跨平台获取当前系统IP地址列表的函数，函数名加前缀 netut__，注意是又下划线
 #flag @DIR/ipaddr_list.o
@@ -41,7 +42,7 @@ pub fn get_ipaddrs() ![]string{
 
     jstr := charptr(&buf[0]).tosref()
     // dump(jstr)
-    addrs := json.decode(Addresses, jstr) !
+    addrs := jsonx.decode[Addresses](jstr) !
     // dump(addrs)
     res := addrs.addresses.map(|x| x.address)
 
