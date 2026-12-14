@@ -39,7 +39,7 @@ pub fn Record.ofmap[T](o map[string]T) Record {
         $else { s = v.str() }
     
         fld := Field.new(k, s)
-        r.mset().append(.field, fld.vptr())
+        r.mset().append(.field, voidptr(fld))
     }
     return r
 }
@@ -65,7 +65,7 @@ pub fn Record.ofstruct[T](o T) Record {
         }
         
         fld := Field.new(name, s)
-        r.mset().append(.field, fld.vptr())
+        r.mset().append(.field, voidptr(fld))
     }
     
     return r
@@ -226,6 +226,19 @@ pub fn (db DB) upsert(recty string, rec Record, uniq_field_name string) ! {
     db.insert(recty, rec) !
 }
 
+// 这版 vlib 的 token 枚举名是 Token 而非 Kind，且 query_field 是占位实现，
+// 这里直接用互不相同的字面量即可。
+$if $d('vc503', false) {
+pub enum QueryOp {
+    eq = 1
+    ne = 2
+    gt = 3
+    lt = 4
+    ge = 5
+    le = 6
+}
+
+} $else {
 pub enum QueryOp {
     // eq = int(token.Kind.eq)
     eq = int(token.Kind.assign)
@@ -234,6 +247,7 @@ pub enum QueryOp {
     lt = int(token.Kind.lt)
     ge = int(token.Kind.ge)
     le = int(token.Kind.le)
+}
 }
 
 // type=all

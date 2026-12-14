@@ -102,7 +102,7 @@ pub fn evtname(evtno EvnoType) string {
 	}
 }
 pub fn maskname(mask u32) string {
-	mut arr := []string
+	mut arr := []string{}
 	for i := u32(1) ; i <= isdir; i*=2 {
 		andval := i & mask
 		if andval > 0 {
