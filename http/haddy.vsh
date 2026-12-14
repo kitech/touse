@@ -2,8 +2,12 @@
 
 import os
 import time
+import touse.http
 import touse.http.haddy
 import touse.http.haplug
+import vcp
+import vcp.vmm
+import vcp.yco
 
 const usage = 'haddy - Caddy-inspired multi-site HTTP launcher
 
@@ -51,6 +55,23 @@ mut:
 	serpapi_key  string
 }
 
+fn yco_accept(c http.Conn) {
+	conn := &http.Conn{
+		fd:     c.fd
+		peer:   c.peer
+		server: c.server
+	}
+	yco.gofy(voidptr(yco_serve_conn), voidptr(conn))
+}
+
+fn yco_serve_conn(cptr voidptr) {
+	conn := &http.Conn(cptr)
+	goid := yco.goid()
+	vcp.info("${@FN} $cptr ${conn.fd} $goid")
+	conn.serve()
+	vcp.info("${@FN} $cptr ${conn.fd} $goid doneee")
+}
+
 fn main() {
 	opts := parse_args(os.args[1..]) or { fail(err.msg()) }
 
@@ -89,6 +110,7 @@ fn main() {
 
 	cfg.prepare() or { fail(err.msg()) }
 	mut launcher := haddy.new_launcher(cfg, config_path)
+	launcher.on_accept = yco_accept
 	if opts.nobigo {
 		launcher.bigo_enabled = false
 	}

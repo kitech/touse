@@ -39,6 +39,10 @@ pub mut:
 	bigo_github_token   string
 	bigo_serper_key     string
 	bigo_serpapi_key    string
+	// on_accept overrides how accepted connections are scheduled. nil uses
+	// http.spawn_accept (one thread per connection); set http.inline_accept
+	// or a custom hook such as a coroutine-based one.
+	on_accept           ?http.AcceptHook
 mut:
 	listeners map[string]&ListenerState
 	stats     &Stats             = unsafe { nil }
@@ -177,6 +181,7 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 		host:              host
 		port:              port
 		accept_timeout_ms: 20
+		on_accept:         l.on_accept
 	})
 	inner := l.admin_handler(store.handler())
 	handler := if l.bigo_enabled {
