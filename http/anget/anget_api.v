@@ -1,0 +1,568 @@
+module anget
+
+import net.urllib
+import os
+import touse.http
+import vcp.json
+
+pub const anget_version = 'anget 0.1'
+
+// Params merges query string and form body parameters.
+struct Params {
+mut:
+	query    urllib.Values
+	form     urllib.Values
+	has_form bool
+}
+
+fn parse_params(req &http.Request) !Params {
+	mut p := Params{}
+	if req.query_string != '' {
+		p.query = urllib.parse_query(req.query_string)!
+	}
+	ct := req.header('content-type') or { '' }
+	if req.body.len > 0 && ct.to_lower().contains('application/x-www-form-urlencoded') {
+		p.form = urllib.parse_query(req.body_text())!
+		p.has_form = true
+	}
+	return p
+}
+
+fn (p &Params) all(key string) []string {
+	mut out := p.query.get_all(key)
+	if p.has_form {
+		out << p.form.get_all(key)
+	}
+	return out
+}
+
+fn (p &Params) first(key string) string {
+	vals := p.all(key)
+	if vals.len > 0 {
+		return vals[0]
+	}
+	return ''
+}
+
+fn (p &Params) has(key string) bool {
+	return p.all(key).len > 0
+}
+
+// ApiError is the JSON error object.
+pub struct ApiError {
+pub mut:
+	code    string
+	message string
+}
+
+pub struct ErrorEnvelope {
+pub mut:
+	ok    bool = false
+	error ApiError
+	rev   u64
+}
+
+pub struct TasksData {
+pub mut:
+	tasks   []TaskView
+	total   int
+	removed []string
+}
+
+pub struct TasksEnvelope {
+pub mut:
+	ok   bool = true
+	data TasksData
+	rev  u64
+}
+
+pub struct TaskEnvelope {
+pub mut:
+	ok   bool = true
+	data TaskView
+	rev  u64
+}
+
+pub struct BulkEnvelope {
+pub mut:
+	ok   bool = true
+	data BulkResult
+	rev  u64
+}
+
+pub struct ConfigEnvelope {
+pub mut:
+	ok   bool = true
+	data EngineConfig
+	rev  u64
+}
+
+pub struct ConfigPatchEnvelope {
+pub mut:
+	ok   bool = true
+	data ConfigPatchResult
+	rev  u64
+}
+
+pub struct BackendInfo {
+pub mut:
+	id        string
+	available bool
+	version   string
+	detail    string
+}
+
+pub struct BackendsEnvelope {
+pub mut:
+	ok   bool = true
+	data []BackendInfo
+	rev  u64
+}
+
+pub struct CountsData {
+pub mut:
+	waiting        int
+	running        int
+	paused         int
+	complete       int
+	error          int
+	canceled       int
+	total          int
+	speed          i64
+	backend        string
+	max_concurrent int
+}
+
+pub struct CountsEnvelope {
+pub mut:
+	ok   bool = true
+	data CountsData
+	rev  u64
+}
+
+pub struct PingData {
+pub mut:
+	version string
+	rev     u64
+	auth    bool
+}
+
+pub struct PingEnvelope {
+pub mut:
+	ok   bool = true
+	data PingData
+}
+
+pub struct SimpleEnvelope {
+pub mut:
+	ok   bool = true
+	data string
+	rev  u64
+}
+
+// AddTaskRequest is the JSON body accepted by POST /tasks.
+pub struct AddTaskRequest {
+pub mut:
+	url       string
+	urls      []string
+	out       string
+	dir       string
+	backend   string
+	header    string
+	headers   []string
+	max_speed string
+	max_tries int
+	pause     bool
+}
+
+fn api_error(mut res http.Response, status int, code string, msg string, rev u64) {
+	res.set_status(status)
+	res.json(ErrorEnvelope{
+		error: ApiError{
+			code:    code
+			message: msg
+		}
+		rev:   rev
+	})
+}
+
+fn (a &App) check_auth(req &http.Request, p &Params) bool {
+	token := os.getenv('ANGET_TOKEN')
+	if token == '' {
+		return true
+	}
+	mut given := req.header('x-anget-token') or { '' }
+	if given == '' {
+		auth := req.header('authorization') or { '' }
+		if auth.to_lower().starts_with('bearer ') {
+			given = auth[7..].trim_space()
+		}
+	}
+	if given == '' {
+		given = p.first('token')
+	}
+	return given == token
+}
+
+fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) ! {
+	method := req.method
+	params := parse_params(req)!
+	rev := a.manager.current_rev()
+	if !a.check_auth(req, params) {
+		api_error(mut res, 401, 'unauthorized', 'invalid or missing token', rev)
+		return
+	}
+
+	if method == 'GET' || method == 'HEAD' {
+		match sub {
+			'ping' {
+				res.json(PingEnvelope{
+					data: PingData{
+						version: anget_version
+						rev:     rev
+						auth:    os.getenv('ANGET_TOKEN') != ''
+					}
+				})
+				return
+			}
+			'stats' {
+				counts := a.manager.counts()
+				conf := a.config.get()
+				res.json(CountsEnvelope{
+					data: CountsData{
+						waiting:        counts.waiting
+						running:        counts.running
+						paused:         counts.paused
+						complete:       counts.complete
+						error:          counts.error
+						canceled:       counts.canceled
+						total:          counts.total
+						speed:          counts.speed
+						backend:        conf.backend
+						max_concurrent: conf.max_concurrent
+					}
+					rev:  rev
+				})
+				return
+			}
+			'backends' {
+				mut list := []BackendInfo{}
+				list << BackendInfo{
+					id:        'libcurl'
+					available: true
+					version:   'vcp/curlv'
+					detail:    'in-process, one Curl per task'
+				}
+				aria := os.find_abs_path_of_executable('aria2c') or { '' }
+				list << BackendInfo{
+					id:        'aria2'
+					available: aria != ''
+					version:   if aria != '' { 'aria2c found' } else { '' }
+					detail:    if aria != '' { aria } else { 'aria2c not in PATH' }
+				}
+				res.json(BackendsEnvelope{
+					data: list
+					rev:  rev
+				})
+				return
+			}
+			'tasks' {
+				f := TaskFilter{
+					status:          params.first('status')
+					q:               params.first('q')
+					backend:         params.first('backend')
+					include_deleted: params.first('include_deleted') in ['1', 'true']
+					limit:           params.first('limit').int()
+					offset:          params.first('offset').int()
+					sort:            params.first('sort')
+					order:           params.first('order')
+					since:           params.first('since').u64()
+				}
+				list := a.manager.list(f)
+				res.json(TasksEnvelope{
+					data: TasksData{
+						tasks:   list.tasks
+						total:   list.total
+						removed: list.removed
+					}
+					rev:  rev
+				})
+				return
+			}
+			'config' {
+				res.json(ConfigEnvelope{
+					data: a.config.get()
+					rev:  rev
+				})
+				return
+			}
+			else {}
+		}
+	}
+
+	if (method == 'POST' || method == 'PATCH') && (sub == 'config' || sub == 'config/update') {
+		patch := map[string][]string{}
+		for key in ['backend', 'download_dir', 'max_concurrent', 'global_max_speed',
+			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default'] {
+			vals := params.all(key)
+			if vals.len > 0 {
+				patch[key] = vals
+			}
+		}
+		result := a.config.update(patch)
+		conf := result.config
+		a.scheduler.set_max(conf.max_concurrent)
+		a.scheduler.set_options(DownloadOptions{
+			backend:         conf.backend
+			user_agent:      conf.user_agent
+			proxy:           conf.proxy
+			connect_timeout: conf.connect_timeout
+			max_speed:       conf.global_max_speed
+		})
+		res.json(ConfigPatchEnvelope{
+			data: result
+			rev:  a.manager.current_rev()
+		})
+		return
+	}
+
+	if method == 'POST' && sub == 'tasks' {
+		a.add_task(params, mut req, mut res)!
+		return
+	}
+
+	if method == 'POST' && sub == 'tasks/bulk' {
+		action := params.first('action')
+		ids := params.first('ids').split(',').map(it.trim_space()).filter(it != '')
+		result := a.manager.bulk(action, ids)
+		a.scheduler.kick()
+		res.json(BulkEnvelope{
+			data: result
+			rev:  a.manager.current_rev()
+		})
+		return
+	}
+
+	if method == 'POST' && sub == 'tasks/clear' {
+		removed := a.manager.purge_deleted()
+		res.json(SimpleEnvelope{
+			data: 'purged ${removed}'
+			rev:  a.manager.current_rev()
+		})
+		return
+	}
+
+	parts := sub.split('/')
+	if parts.len >= 2 && parts[0] == 'tasks' {
+		id := parts[1]
+		if parts.len == 2 {
+			if method == 'GET' {
+				t := a.manager.get(id) or {
+					api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
+					return
+				}
+				res.json(TaskEnvelope{
+					data: t.view()
+					rev:  rev
+				})
+				return
+			}
+			if method == 'PATCH' || method == 'POST' {
+				max_speed := params.first('max_speed')
+				t := a.manager.update(id, UpdateTaskOptions{
+					max_speed: if max_speed != '' { parse_size(max_speed) } else { -1 }
+					priority:  if params.first('priority') != '' { params.first('priority').int() } else { -999999 }
+					out:       params.first('out')
+				}) or {
+					api_error(mut res, 404, 'not_found', err.msg(), rev)
+					return
+				}
+				res.json(TaskEnvelope{
+					data: t.view()
+					rev:  a.manager.current_rev()
+				})
+				return
+			}
+			if method == 'DELETE' || (method == 'POST' && params.first('_method') == 'DELETE') {
+				a.manager.soft_delete(id, params.first('delete_data') == 'true') or {
+					api_error(mut res, 404, 'not_found', err.msg(), rev)
+					return
+				}
+				res.json(SimpleEnvelope{
+					data: 'deleted'
+					rev:  a.manager.current_rev()
+				})
+				return
+			}
+		}
+		if parts.len >= 3 && method == 'POST' {
+			action := parts[2]
+			match action {
+				'pause' {
+					t := a.manager.get(id) or {
+						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
+						return
+					}
+					if t.status == status_running {
+						a.manager.request_pause(id)
+					} else if t.status == status_waiting {
+						a.manager.mark_paused(id)
+					} else {
+						api_error(mut res, 409, 'conflict', 'cannot pause ${t.status}', rev)
+						return
+					}
+					res.json(SimpleEnvelope{
+						data: 'pause requested'
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				'resume' {
+					a.manager.resume(id) or {
+						api_error(mut res, 409, 'conflict', err.msg(), rev)
+						return
+					}
+					a.scheduler.kick()
+					res.json(SimpleEnvelope{
+						data: 'resumed'
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				'retry' {
+					a.manager.resume(id) or {
+						api_error(mut res, 409, 'conflict', err.msg(), rev)
+						return
+					}
+					a.scheduler.kick()
+					res.json(SimpleEnvelope{
+						data: 'retry queued'
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				'cancel' {
+					t := a.manager.get(id) or {
+						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
+						return
+					}
+					a.manager.request_cancel(id)
+					if t.status != status_running {
+						a.manager.mark_canceled(id)
+					}
+					res.json(SimpleEnvelope{
+						data: 'cancel requested'
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				'delete' {
+					a.manager.soft_delete(id, params.first('delete_data') == 'true') or {
+						api_error(mut res, 404, 'not_found', err.msg(), rev)
+						return
+					}
+					res.json(SimpleEnvelope{
+						data: 'deleted'
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				'update' {
+					max_speed := params.first('max_speed')
+					t := a.manager.update(id, UpdateTaskOptions{
+						max_speed: if max_speed != '' { parse_size(max_speed) } else { -1 }
+						priority:  if params.first('priority') != '' { params.first('priority').int() } else { -999999 }
+						out:       params.first('out')
+					}) or {
+						api_error(mut res, 404, 'not_found', err.msg(), rev)
+						return
+					}
+					res.json(TaskEnvelope{
+						data: t.view()
+						rev:  a.manager.current_rev()
+					})
+					return
+				}
+				else {}
+			}
+		}
+	}
+
+	api_error(mut res, 404, 'not_found', 'unknown endpoint: ${sub}', rev)
+}
+
+fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
+	mut urls := p.all('url')
+	mut out := p.first('out')
+	mut dir_req := p.first('dir')
+	mut backend := p.first('backend')
+	mut headers := p.all('header')
+	mut max_speed := p.first('max_speed')
+	mut max_tries := p.first('max_tries').int()
+	mut pause := p.first('pause') in ['1', 'true']
+	ct := req.header('content-type') or { '' }
+	if ct.to_lower().contains('application/json') && req.body.len > 0 {
+		jr := json.decode[AddTaskRequest](req.body_text()) or {
+			api_error(mut res, 400, 'bad_request', 'invalid json: ${err}', a.manager.current_rev())
+			return
+		}
+		if jr.url != '' {
+			urls << jr.url
+		}
+		urls << jr.urls
+		if jr.out != '' {
+			out = jr.out
+		}
+		if jr.dir != '' {
+			dir_req = jr.dir
+		}
+		if jr.backend != '' {
+			backend = jr.backend
+		}
+		if jr.header != '' {
+			headers << jr.header
+		}
+		headers << jr.headers
+		if jr.max_speed != '' {
+			max_speed = jr.max_speed
+		}
+		if jr.max_tries > 0 {
+			max_tries = jr.max_tries
+		}
+		pause = pause || jr.pause
+	}
+	valid := validate_urls(urls) or {
+		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
+		return
+	}
+	conf := a.config.get()
+	dir := resolve_download_dir(conf.download_dir, dir_req) or {
+		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
+		return
+	}
+	os.mkdir_all(dir) or {
+		api_error(mut res, 500, 'io_error', err.msg(), a.manager.current_rev())
+		return
+	}
+	name := if out != '' { safe_filename(out) } else { filename_from_url(valid[0]) }
+	final_out := unique_out(dir, name)
+	task := a.manager.add(AddTaskOptions{
+		urls:      valid
+		out:       final_out
+		dir:       dir
+		backend:   if backend != '' { backend } else { conf.backend }
+		headers:   headers
+		max_speed: parse_size(max_speed)
+		max_tries: max_tries
+		pause:     pause
+	}) or {
+		api_error(mut res, 500, 'internal', err.msg(), a.manager.current_rev())
+		return
+	}
+	a.scheduler.kick()
+	res.set_status(201)
+	res.json(TaskEnvelope{
+		data: task.view()
+		rev:  a.manager.current_rev()
+	})
+}

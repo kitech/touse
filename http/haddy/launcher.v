@@ -43,6 +43,8 @@ pub mut:
 	// http.spawn_accept (one thread per connection); set http.inline_accept
 	// or a custom hook such as a coroutine-based one.
 	on_accept           ?http.AcceptHook
+	// anget_handler serves /anget/ when set (see haddy.vsh --noanget).
+	anget_handler       ?http.Handler
 mut:
 	listeners map[string]&ListenerState
 	stats     &Stats             = unsafe { nil }
@@ -197,6 +199,9 @@ fn (mut l Launcher) start_listener(cfg &Config, listen string, entries []RouteEn
 		l.stats_handler(listen, inner)
 	}
 	server.mount('/', handler)
+	if h := l.anget_handler {
+		server.mount('/anget/', h)
+	}
 	server.listen()!
 	bound := server.bound_port()!
 	mut state := &ListenerState{

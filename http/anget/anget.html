@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<title>anget</title>
+<link rel="stylesheet" type="text/css" href="anget.css">
+</head>
+<body class="theme-dark">
+<div id="wrap">
+  <div id="header">
+    <span class="title">anget 下载</span>
+    <span id="global-stats" class="stats">--</span>
+    <span class="header-actions">
+      <a href="#" id="toggle-view">详细</a>
+      <a href="#" id="toggle-settings">设置</a>
+    </span>
+  </div>
+  <div id="add" class="panel">
+    <form id="add-form" action="api/v1/tasks" method="post">
+      <label for="add-url">URL</label>
+      <input type="text" id="add-url" name="url" size="48">
+      <label for="add-dir">保存到</label>
+      <input type="text" id="add-dir" name="dir" size="20">
+      <label for="add-out">文件名</label>
+      <input type="text" id="add-out" name="out" size="16">
+      <button type="submit" id="add-submit">添加任务</button>
+    </form>
+    <div id="add-error" class="error hidden"></div>
+  </div>
+  <div id="settings" class="panel hidden">
+    <div class="settings-block">
+      <h3>服务器设置</h3>
+      <form id="config-form" action="api/v1/config" method="post">
+        <div class="field-row"><label for="cfg-backend">默认后端</label>
+          <select id="cfg-backend" name="backend">
+            <option value="libcurl">libcurl</option>
+            <option value="aria2">aria2c</option>
+          </select></div>
+        <div class="field-row"><label for="cfg-dir">下载目录</label>
+          <input type="text" id="cfg-dir" name="download_dir" size="40"></div>
+        <div class="field-row"><label for="cfg-conc">最大并发</label>
+          <input type="text" id="cfg-conc" name="max_concurrent" size="5"></div>
+        <div class="field-row"><label for="cfg-speed">全局限速</label>
+          <input type="text" id="cfg-speed" name="global_max_speed" size="10"> <span class="hint">如 0、500K、2M</span></div>
+        <div class="field-row"><label for="cfg-poll">页面轮询(ms)</label>
+          <input type="text" id="cfg-poll" name="ui_poll_default" size="8"></div>
+        <div class="field-row"><button type="submit">保存服务器设置</button></div>
+      </form>
+      <div id="config-msg" class="msg hidden"></div>
+    </div>
+    <div class="settings-block">
+      <h3>页面设置</h3>
+      <div class="field-row"><label for="ui-theme">主题</label>
+        <select id="ui-theme"><option value="dark">深色</option><option value="light">浅色</option></select></div>
+      <div class="field-row"><label for="ui-poll">轮询间隔(ms)</label>
+        <input type="text" id="ui-poll" size="8"></div>
+      <div class="field-row"><label for="ui-confirm">删除前确认</label>
+        <input type="checkbox" id="ui-confirm"></div>
+      <div class="field-row"><button type="button" id="ui-save">保存页面设置</button>
+        <button type="button" id="ui-reset">恢复默认</button></div>
+    </div>
+  </div>
+  <div id="filter" class="toolbar">
+    <a href="#" data-filter="all" class="filter active">全部</a>
+    <a href="#" data-filter="running" class="filter">下载中</a>
+    <a href="#" data-filter="waiting" class="filter">等待</a>
+    <a href="#" data-filter="paused" class="filter">暂停</a>
+    <a href="#" data-filter="complete" class="filter">已完成</a>
+    <a href="#" data-filter="error" class="filter">失败</a>
+    <span class="toolbar-right">
+      <button type="button" id="refresh">刷新</button>
+      <button type="button" id="clear-finished">清除已完成</button>
+    </span>
+  </div>
+  <div id="batch" class="toolbar hidden">
+    已选 <span id="sel-count">0</span> 项：
+    <button type="button" data-bulk="pause">暂停</button>
+    <button type="button" data-bulk="resume">继续</button>
+    <button type="button" data-bulk="retry">重试</button>
+    <button type="button" data-bulk="cancel">取消</button>
+    <button type="button" data-bulk="delete">删除</button>
+  </div>
+  <div id="detail" class="panel hidden"></div>
+  <table id="tasks">
+    <thead>
+      <tr>
+        <th class="col-sel"><input type="checkbox" id="sel-all" title="全选"></th>
+        <th class="sortable" data-sort="name">文件名 / URL</th>
+        <th class="sortable num col-size" data-sort="size">大小</th>
+        <th class="sortable" data-sort="progress">进度</th>
+        <th class="sortable num" data-sort="speed">速度</th>
+        <th class="sortable num col-eta" data-sort="eta">剩余</th>
+        <th class="sortable" data-sort="status">状态</th>
+        <th class="col-actions">操作</th>
+      </tr>
+    </thead>
+    <tbody id="tasks-body"></tbody>
+  </table>
+  <div id="empty" class="empty hidden">暂无下载任务</div>
+  <div id="footer">
+    <span id="footer-stats">--</span>
+    <span class="footer-right">
+      <a href="#" id="prev-page" class="hidden">上一页</a>
+      <span id="page-info"></span>
+      <a href="#" id="next-page" class="hidden">下一页</a>
+      <span id="conn-state" class="conn-ok">已连接</span>
+    </span>
+  </div>
+</div>
+<script type="text/javascript" src="anget.js"></script>
+</body>
+</html>

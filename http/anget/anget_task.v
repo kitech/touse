@@ -1,0 +1,812 @@
+module anget
+
+import os
+import sync
+import time
+import vcp.json
+
+pub const status_waiting = 'waiting'
+pub const status_running = 'running'
+pub const status_paused = 'paused'
+pub const status_complete = 'complete'
+pub const status_error = 'error'
+pub const status_canceled = 'canceled'
+
+pub const persist_version = 1
+
+// TaskError is the JSON error object of a task.
+pub struct TaskError {
+pub mut:
+	code    string
+	message string
+}
+
+// TaskFile is one file of a multi-file download.
+pub struct TaskFile {
+pub mut:
+	index    int
+	path     string
+	total    i64
+	done     i64
+	selected bool = true
+	complete bool
+}
+
+// Task is one download. All timestamps are unix seconds.
+pub struct Task {
+pub mut:
+	id             string
+	gid            string
+	backend        string
+	status         string
+	phase          string
+	urls           []string
+	out            string
+	dir            string
+	headers        []string
+	total          i64
+	done           i64
+	speed          i64
+	avg_speed      i64
+	eta            i64
+	connections    int
+	resumable      bool
+	priority       int
+	max_speed      i64
+	max_tries      int
+	error          TaskError
+	created        i64
+	started        i64
+	finished       i64
+	updated_rev    u64
+	deleted        bool
+	deleted_at     i64
+	pause_requested  bool
+	cancel_requested bool
+	files          []TaskFile
+	speed_history  []i64
+mut:
+	last_bytes i64
+	last_time  i64
+}
+
+// TaskView is the API/JSON representation of a Task.
+pub struct TaskView {
+pub mut:
+	id            string
+	gid           string
+	backend       string
+	status        string
+	phase         string
+	urls          []string
+	out           string
+	dir           string
+	total         i64
+	done          i64
+	speed         i64
+	avg_speed     i64
+	eta           i64
+	connections   int
+	resumable     bool
+	priority      int
+	max_speed     i64
+	error         TaskError
+	created       i64
+	started       i64
+	finished      i64
+	updated_rev   u64
+	deleted       bool
+	files         []TaskFile
+	speed_history []i64
+}
+
+fn (t &Task) view() TaskView {
+	return TaskView{
+		id:            t.id
+		gid:           t.gid
+		backend:       t.backend
+		status:        t.status
+		phase:         t.phase
+		urls:          t.urls.clone()
+		out:           t.out
+		dir:           t.dir
+		total:         t.total
+		done:          t.done
+		speed:         t.speed
+		avg_speed:     t.avg_speed
+		eta:           t.eta
+		connections:   t.connections
+		resumable:     t.resumable
+		priority:      t.priority
+		max_speed:     t.max_speed
+		error:         t.error
+		created:       t.created
+		started:       t.started
+		finished:      t.finished
+		updated_rev:   t.updated_rev
+		deleted:       t.deleted
+		files:         t.files.clone()
+		speed_history: t.speed_history.clone()
+	}
+}
+
+// TaskFilter selects and shapes a task listing.
+pub struct TaskFilter {
+pub mut:
+	status         string
+	q              string
+	backend        string
+	include_deleted bool
+	limit          int = 50
+	offset         int
+	sort           string = 'created'
+	order          string = 'desc'
+	since          u64
+}
+
+// TaskList is the data of GET /tasks.
+pub struct TaskList {
+pub mut:
+	tasks   []TaskView
+	total   int
+	removed []string
+}
+
+// AddTaskOptions holds the validated parameters for a new task.
+pub struct AddTaskOptions {
+pub mut:
+	urls      []string
+	out       string
+	dir       string
+	backend   string
+	headers   []string
+	max_speed i64
+	max_tries int
+	pause     bool
+}
+
+// UpdateTaskOptions holds the editable parameters of an existing task.
+pub struct UpdateTaskOptions {
+pub mut:
+	max_speed i64 = -1
+	priority  int = -999999
+	out       string
+}
+
+// BulkResult reports per-id results of a bulk action.
+pub struct BulkResult {
+pub mut:
+	ok     []string
+	failed []BulkFailure
+}
+
+pub struct BulkFailure {
+pub:
+	id    string
+	error string
+}
+
+// PersistFile is the on-disk tasks.json.
+pub struct PersistFile {
+pub mut:
+	version int = persist_version
+	rev     u64
+	seq     int
+	tasks   []Task
+}
+
+// TaskManager owns all tasks behind one mutex.
+pub struct TaskManager {
+pub mut:
+	dir string
+mut:
+	mu    &sync.Mutex = unsafe { nil }
+	tasks map[string]Task
+	order []string
+	rev   u64 = 1
+	seq   int
+}
+
+pub fn new_task_manager(dir string) &TaskManager {
+	return &TaskManager{
+		dir:   dir
+		mu:    sync.new_mutex()
+		tasks: map[string]Task{}
+		rev:   1
+	}
+}
+
+fn (m &TaskManager) path() string {
+	return os.join_path(m.dir, 'tasks.json')
+}
+
+pub fn (m &TaskManager) current_rev() u64 {
+	return m.rev
+}
+
+pub fn (m &TaskManager) next_id() string {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	m.seq++
+	return 't${m.seq}'
+}
+
+pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
+	id := m.next_id()
+	now := time.now().unix()
+	t := Task{
+		id:        id
+		backend:   opts.backend
+		status:    if opts.pause { status_paused } else { status_waiting }
+		phase:     'queued'
+		urls:      opts.urls
+		out:       opts.out
+		dir:       opts.dir
+		headers:   opts.headers
+		max_speed: opts.max_speed
+		max_tries: opts.max_tries
+		created:   now
+	}
+	m.mu.lock()
+	m.rev++
+	task := Task{
+		...t
+		updated_rev: m.rev
+	}
+	m.tasks[id] = task
+	m.order << id
+	m.mu.unlock()
+	m.save() or {}
+	return task
+}
+
+pub fn (m &TaskManager) get(id string) ?Task {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if t := m.tasks[id] {
+		return t
+	}
+	return none
+}
+
+pub fn (m &TaskManager) ids() []string {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	return m.order.clone()
+}
+
+pub fn (m &TaskManager) mark_running(id string) {
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_running
+		t.phase = 'downloading'
+		t.started = time.now().unix()
+		t.error = TaskError{}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) mark_complete(id string) {
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_complete
+		t.phase = 'complete'
+		t.finished = time.now().unix()
+		t.speed = 0
+		t.eta = 0
+		if t.total > 0 {
+			t.done = t.total
+		}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) mark_error(id string, msg string) {
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_error
+		t.phase = 'error'
+		t.finished = time.now().unix()
+		t.speed = 0
+		t.error = TaskError{
+			code:    'download_failed'
+			message: msg
+		}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) mark_paused(id string) {
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_paused
+		t.phase = 'paused'
+		t.speed = 0
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) mark_canceled(id string) {
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_canceled
+		t.phase = 'canceled'
+		t.speed = 0
+		t.finished = time.now().unix()
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) progress(id string, done i64, total i64) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		now := time.now().unix_milli()
+		t.done = done
+		if total > 0 {
+			t.total = total
+		}
+		if t.last_time > 0 && now > t.last_time {
+			elapsed := now - t.last_time
+			if elapsed >= 500 {
+				delta := done - t.last_bytes
+				t.speed = if delta > 0 { delta * 1000 / elapsed } else { 0 }
+				t.speed_history << t.speed
+				if t.speed_history.len > 60 {
+					t.speed_history = t.speed_history[t.speed_history.len - 60..]
+				}
+				t.last_bytes = done
+				t.last_time = now
+				elapsed_s := now / 1000 - t.started
+				if elapsed_s > 0 {
+					t.avg_speed = done / elapsed_s
+				}
+				if t.speed > 0 && t.total > done {
+					t.eta = (t.total - done) / t.speed
+				} else {
+					t.eta = 0
+				}
+			}
+		} else {
+			t.last_bytes = done
+			t.last_time = now
+		}
+		m.tasks[id] = t
+	}
+}
+
+pub fn (m &TaskManager) request_pause(id string) bool {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		if t.status != status_running {
+			return false
+		}
+		t.pause_requested = true
+		m.tasks[id] = t
+		return true
+	}
+	return false
+}
+
+pub fn (m &TaskManager) request_cancel(id string) bool {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.cancel_requested = true
+		m.tasks[id] = t
+		return true
+	}
+	return false
+}
+
+pub fn (m &TaskManager) resume(id string) ! {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		if t.status !in [status_paused, status_error, status_canceled] {
+			return error('task ${id} is ${t.status}, cannot resume')
+		}
+		t.status = status_waiting
+		t.phase = 'queued'
+		t.pause_requested = false
+		t.cancel_requested = false
+		t.error = TaskError{}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+		return
+	}
+	return error('task ${id} not found')
+}
+
+pub fn (m &TaskManager) update(id string, opts UpdateTaskOptions) !Task {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		if opts.max_speed >= 0 {
+			t.max_speed = opts.max_speed
+		}
+		if opts.priority != -999999 {
+			t.priority = opts.priority
+		}
+		if opts.out != '' && t.status == status_waiting {
+			t.out = safe_filename(opts.out)
+		}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+		return t
+	}
+	return error('task ${id} not found')
+}
+
+pub fn (m &TaskManager) soft_delete(id string, delete_data bool) ! {
+	m.mu.lock()
+	t := m.tasks[id] or {
+		m.mu.unlock()
+		return error('task ${id} not found')
+	}
+	mut tt := t
+	tt.deleted = true
+	tt.deleted_at = time.now().unix()
+	m.rev++
+	tt.updated_rev = m.rev
+	m.tasks[id] = tt
+	m.mu.unlock()
+	if delete_data {
+		full := os.join_path(tt.dir, tt.out)
+		if os.exists(full) {
+			os.rm(full) or {}
+		}
+		part := full + '.part'
+		if os.exists(part) {
+			os.rm(part) or {}
+		}
+	}
+	m.save() or {}
+}
+
+pub fn (m &TaskManager) purge_deleted() int {
+	m.mu.lock()
+	mut removed := 0
+	mut keep := []string{}
+	for id in m.order {
+		if t := m.tasks[id] {
+			if t.deleted {
+				m.tasks.delete(id)
+				removed++
+				continue
+			}
+		}
+		keep << id
+	}
+	m.order = keep
+	if removed > 0 {
+		m.rev++
+	}
+	m.mu.unlock()
+	m.save() or {}
+	return removed
+}
+
+pub fn (m &TaskManager) bulk(action string, ids []string) BulkResult {
+	mut result := BulkResult{}
+	for id in ids {
+		t := m.get(id) or {
+			result.failed << BulkFailure{
+				id:    id
+				error: 'not found'
+			}
+			continue
+		}
+		match action {
+			'pause' {
+				if t.status == status_running {
+					m.request_pause(id)
+					result.ok << id
+				} else if t.status == status_waiting {
+					m.mark_paused(id)
+					result.ok << id
+				} else {
+					result.failed << BulkFailure{
+						id:    id
+						error: 'cannot pause ${t.status}'
+					}
+				}
+			}
+			'resume' {
+				m.resume(id) or {
+					result.failed << BulkFailure{
+						id:    id
+						error: err.msg()
+					}
+					continue
+				}
+				result.ok << id
+			}
+			'retry' {
+				if t.status == status_error {
+					m.resume(id) or {
+						result.failed << BulkFailure{
+							id:    id
+							error: err.msg()
+						}
+						continue
+					}
+					result.ok << id
+				} else {
+					result.failed << BulkFailure{
+						id:    id
+						error: 'cannot retry ${t.status}'
+					}
+				}
+			}
+			'cancel' {
+				m.request_cancel(id)
+				if t.status != status_running {
+					m.mark_canceled(id)
+				}
+				result.ok << id
+			}
+			'delete' {
+				m.soft_delete(id, false) or {
+					result.failed << BulkFailure{
+						id:    id
+						error: err.msg()
+					}
+					continue
+				}
+				result.ok << id
+			}
+			else {
+				result.failed << BulkFailure{
+					id:    id
+					error: 'unknown action ${action}'
+				}
+			}
+		}
+	}
+	return result
+}
+
+// TaskCounts aggregates the task states for /stats.
+pub struct TaskCounts {
+pub mut:
+	waiting  int
+	running  int
+	paused   int
+	complete int
+	error    int
+	canceled int
+	total    int
+	speed    i64
+}
+
+pub fn (m &TaskManager) counts() TaskCounts {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	mut c := TaskCounts{}
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if t.deleted {
+			continue
+		}
+		c.total++
+		c.speed += t.speed
+		match t.status {
+			status_waiting { c.waiting++ }
+			status_running { c.running++ }
+			status_paused { c.paused++ }
+			status_complete { c.complete++ }
+			status_error { c.error++ }
+			status_canceled { c.canceled++ }
+			else {}
+		}
+	}
+	return c
+}
+
+pub fn (m &TaskManager) list(f TaskFilter) TaskList {
+	m.mu.lock()
+	mut views := []TaskView{}
+	mut removed := []string{}
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if t.deleted {
+			if f.since > 0 && t.updated_rev > f.since {
+				removed << t.id
+			}
+			if !f.include_deleted {
+				continue
+			}
+		}
+		if f.status != '' && f.status != 'all' && t.status != f.status {
+			continue
+		}
+		if f.backend != '' && t.backend != f.backend {
+			continue
+		}
+		if f.q != '' {
+			mut hay := t.out.to_lower() + ' ' + t.urls.join(' ').to_lower()
+			if !hay.contains(f.q.to_lower()) {
+				continue
+			}
+		}
+		views << t.view()
+	}
+	total := views.len
+	mut sort_key := f.sort
+	if sort_key == '' {
+		sort_key = 'created'
+	}
+	sort_views(mut views, sort_key, f.order == 'desc')
+	limit := f.limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	start := f.offset
+	if start < 0 {
+		start = 0
+	}
+	if start > views.len {
+		start = views.len
+	}
+	end := start + limit
+	if end > views.len {
+		end = views.len
+	}
+	m.mu.unlock()
+	return TaskList{
+		tasks:   views[start..end]
+		total:   total
+		removed: removed
+	}
+}
+
+fn cmp_str(x string, y string) int {
+	if x < y {
+		return -1
+	}
+	if x > y {
+		return 1
+	}
+	return 0
+}
+
+fn cmp_i64(x i64, y i64) int {
+	if x < y {
+		return -1
+	}
+	if x > y {
+		return 1
+	}
+	return 0
+}
+
+fn view_cmp(a TaskView, b TaskView, key string) int {
+	return match key {
+		'name' { cmp_str(a.out, b.out) }
+		'size' { cmp_i64(a.total, b.total) }
+		'progress' { cmp_i64(a.done, b.done) }
+		'speed' { cmp_i64(a.speed, b.speed) }
+		'eta' { cmp_i64(a.eta, b.eta) }
+		'status' { cmp_str(a.status, b.status) }
+		'priority' { cmp_i64(i64(a.priority), i64(b.priority)) }
+		else { cmp_i64(a.created, b.created) }
+	}
+}
+
+fn sort_views(mut views []TaskView, key string, desc bool) {
+	mut i := 1
+	for i < views.len {
+		mut j := i
+		for j > 0 {
+			c := view_cmp(views[j], views[j - 1], key)
+			less := if desc { c > 0 } else { c < 0 }
+			if !less {
+				break
+			}
+			tmp := views[j]
+			views[j] = views[j - 1]
+			views[j - 1] = tmp
+			j--
+		}
+		i++
+	}
+}
+
+pub fn (m &TaskManager) save() ! {
+	m.mu.lock()
+	pf := PersistFile{
+		rev:   m.rev
+		seq:   m.seq
+		tasks: m.snapshot_tasks()
+	}
+	m.mu.unlock()
+	text := json.encode(pf)
+	os.mkdir_all(m.dir) or {}
+	tmp := m.path() + '.tmp'
+	os.write_file(tmp, text)!
+	os.mv(tmp, m.path())!
+}
+
+fn (m &TaskManager) snapshot_tasks() []Task {
+	mut out := []Task{}
+	for id in m.order {
+		if t := m.tasks[id] {
+			out << t
+		}
+	}
+	return out
+}
+
+pub fn (m &TaskManager) load() ! {
+	p := m.path()
+	if !os.exists(p) {
+		return
+	}
+	text := os.read_file(p)!
+	mut pf := PersistFile{}
+	pf = json.decode[PersistFile](text) or { return error('tasks.json: ${err}') }
+	m.mu.lock()
+	m.rev = if pf.rev > 0 { pf.rev } else { 1 }
+	m.seq = pf.seq
+	for t in pf.tasks {
+		mut tt := t
+		if tt.status == status_running {
+			tt.status = status_waiting
+			tt.phase = 'queued'
+		}
+		if tt.id == '' {
+			continue
+		}
+		if m.seq < tt.id[1..].int() {
+			m.seq = tt.id[1..].int()
+		}
+		m.tasks[tt.id] = tt
+		m.order << tt.id
+	}
+	m.mu.unlock()
+}

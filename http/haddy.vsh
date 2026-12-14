@@ -3,6 +3,7 @@
 import os
 import time
 import touse.http
+import touse.http.anget
 import touse.http.haddy
 import touse.http.haplug
 import vcp
@@ -25,6 +26,8 @@ Options:
   -r, --root <dir>       Serve <dir> with the static file server at /
       --fm <dir>         Serve <dir> with the file manager at /fm
       --nobigo           Disable the /bigo search page (default: enabled)
+      --noanget          Disable the /anget download app (default: enabled)
+      --anget-dir <dir>  anget data directory (default: ~/anget/)
       --proxy <url>      Proxy for /bigo upstream requests; "off" disables
                          curl proxy environment variables
       --ghkey <token>    GitHub API token for /bigo (default: \$GHKEY)
@@ -48,6 +51,8 @@ mut:
 	root         string
 	fm           string
 	nobigo       bool
+	noanget      bool
+	anget_dir    string
 	proxy        string
 	fpcheck      bool
 	github_token string
@@ -111,6 +116,13 @@ fn main() {
 	cfg.prepare() or { fail(err.msg()) }
 	mut launcher := haddy.new_launcher(cfg, config_path)
 	launcher.on_accept = yco_accept
+	if !opts.noanget {
+		adir := if opts.anget_dir != '' { opts.anget_dir } else { os.join_path(os.home_dir(), 'anget') }
+		anget_app := anget.new(anget.Options{
+			dir: adir
+		}) or { fail('anget: ${err.msg()}') }
+		launcher.anget_handler = anget.handler(anget_app)
+	}
 	if opts.nobigo {
 		launcher.bigo_enabled = false
 	}
@@ -222,7 +234,7 @@ fn parse_args(args []string) !CliOptions {
 			println(usage)
 			exit(0)
 		}
-		if name == '--noadm' || name == '--nobigo' || name == '--fpcheck' {
+		if name == '--noadm' || name == '--nobigo' || name == '--noanget' || name == '--fpcheck' {
 			if has_value {
 				return error('option "${name}" does not take a value')
 			}
@@ -230,6 +242,8 @@ fn parse_args(args []string) !CliOptions {
 				opts.noadm = true
 			} else if name == '--nobigo' {
 				opts.nobigo = true
+			} else if name == '--noanget' {
+				opts.noanget = true
 			} else {
 				opts.fpcheck = true
 			}
@@ -237,7 +251,7 @@ fn parse_args(args []string) !CliOptions {
 			continue
 		}
 		if name !in ['-c', '--config', '-l', '--listen', '-t', '--token', '-r',
-			'--root', '--fm', '--proxy', '--ghkey', '--serperkey', '--serpkey'] {
+			'--root', '--fm', '--proxy', '--ghkey', '--serperkey', '--serpkey', '--anget-dir'] {
 			return error('unknown option "${name}" (try --help)')
 		}
 		mut value := inline_value
@@ -278,6 +292,9 @@ fn parse_args(args []string) !CliOptions {
 			}
 			'--serpkey' {
 				opts.serpapi_key = value
+			}
+			'--anget-dir' {
+				opts.anget_dir = value
 			}
 			else {}
 		}

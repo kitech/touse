@@ -1,0 +1,235 @@
+module anget
+
+import os
+import touse.http
+
+// Options are the startup parameters passed by haddy.
+pub struct Options {
+pub mut:
+	dir            string
+	max_concurrent int
+	backend        string
+}
+
+// App is one anget instance shared by every haddy listener.
+pub struct App {
+pub mut:
+	dir       string
+	manager   &TaskManager
+	scheduler &Scheduler
+	config    &ConfigStore
+}
+
+// new creates the data directory, loads config and tasks, and starts the
+// scheduler for tasks left waiting by a previous run.
+pub fn new(opts Options) !&App {
+	mut dir := opts.dir
+	if dir == '' {
+		dir = os.join_path(os.home_dir(), 'anget')
+	}
+	dir = expand_home(dir)
+	os.mkdir_all(dir)!
+
+	cfg := new_config_store(dir)
+	cfg.load()!
+	mut conf := cfg.get()
+	// 下载目录默认就是数据目录；旧的 <dir>/downloads 默认值自动迁移。
+	legacy := os.join_path(dir, 'downloads')
+	if conf.download_dir == '' || conf.download_dir == legacy {
+		cfg.update({
+			'download_dir': [dir]
+		})
+		conf = cfg.get()
+	}
+	os.mkdir_all(expand_home(conf.download_dir))!
+
+	mgr := new_task_manager(dir)
+	mgr.load() or { eprintln('anget: load tasks: ${err}') }
+
+	backend := if opts.backend != '' { opts.backend } else { conf.backend }
+	dl := DownloadOptions{
+		backend:         backend
+		user_agent:      conf.user_agent
+		proxy:           conf.proxy
+		connect_timeout: conf.connect_timeout
+		max_speed:       conf.global_max_speed
+	}
+	maxc := if opts.max_concurrent > 0 { opts.max_concurrent } else { conf.max_concurrent }
+	sched := new_scheduler(mgr, dl, maxc)
+	sched.kick()
+	return &App{
+		dir:       dir
+		manager:   mgr
+		scheduler: sched
+		config:    cfg
+	}
+}
+
+// handler returns the http.Handler mounted at /anget/.
+pub fn handler(app &App) http.Handler {
+	return fn [app] (mut req http.Request, mut res http.Response) ! {
+		app.handle(mut req, mut res)!
+	}
+}
+
+fn (a &App) handle(mut req http.Request, mut res http.Response) ! {
+	if a.config.get().allow_cors {
+		res.header('Access-Control-Allow-Origin', '*')
+		res.header('Access-Control-Allow-Headers', 'Content-Type, X-Anget-Token, Authorization')
+		res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS')
+	}
+	if req.method == 'OPTIONS' {
+		res.set_status(204)
+		return
+	}
+	path := req.path
+	if path == '/anget' {
+		res.redirect('/anget/')
+		return
+	}
+	if path == '/anget/' || path == '/anget/index.html' {
+		res.header('Cache-Control', 'no-cache')
+		res.html(anget_html)
+		return
+	}
+	if path == '/anget/anget.css' {
+		res.header('Content-Type', 'text/css; charset=utf-8')
+		res.header('Cache-Control', 'no-cache')
+		res.write(anget_css.bytes())
+		return
+	}
+	if path == '/anget/anget.js' {
+		res.header('Content-Type', 'application/javascript; charset=utf-8')
+		res.header('Cache-Control', 'no-cache')
+		res.write(anget_js.bytes())
+		return
+	}
+	api_prefix := '/anget/api/v1/'
+	if path.starts_with(api_prefix) {
+		sub := path[api_prefix.len..]
+		a.handle_api(sub, mut req, mut res)!
+		return
+	}
+	res.set_status(404)
+	res.text('not found\n')
+}
+
+// expand_home expands a leading ~ using the current user's home directory.
+pub fn expand_home(p string) string {
+	if p == '~' {
+		return os.home_dir()
+	}
+	if p.starts_with('~/') {
+		return os.join_path(os.home_dir(), p[2..])
+	}
+	return p
+}
+
+// safe_filename strips directories and dangerous characters from a name.
+pub fn safe_filename(name string) string {
+	mut n := name.trim_space()
+	n = n.replace('\\', '/')
+	n = n.all_after_last('/')
+	n = n.replace('\x00', '')
+	n = n.replace('..', '')
+	n = n.trim_space()
+	if n == '' || n == '.' {
+		n = 'download'
+	}
+	if n.len > 200 {
+		n = n[..200]
+	}
+	return n
+}
+
+fn normalize_path(p string) string {
+	mut parts := []string{}
+	for seg in p.split('/') {
+		if seg == '' || seg == '.' {
+			continue
+		}
+		if seg == '..' {
+			if parts.len > 0 {
+				parts.delete_last()
+			}
+			continue
+		}
+		parts << seg
+	}
+	return '/' + parts.join('/')
+}
+
+// resolve_download_dir confines a requested directory to the configured base.
+pub fn resolve_download_dir(base string, requested string) !string {
+	b := normalize_path(expand_home(base))
+	if requested == '' {
+		return b
+	}
+	mut r := expand_home(requested.trim_space())
+	if !r.starts_with('/') {
+		r = b + '/' + r
+	}
+	n := normalize_path(r)
+	if n != b && !n.starts_with(b + '/') {
+		return error('directory escapes the download base: ${requested}')
+	}
+	return n
+}
+
+// validate_urls keeps only supported schemes and rejects everything else.
+pub fn validate_urls(urls []string) ![]string {
+	mut out := []string{}
+	for raw in urls {
+		u := raw.trim_space()
+		if u == '' {
+			continue
+		}
+		if !(u.starts_with('http://') || u.starts_with('https://') || u.starts_with('ftp://')) {
+			return error('unsupported url scheme: ${u}')
+		}
+		out << u
+	}
+	if out.len == 0 {
+		return error('missing url')
+	}
+	return out
+}
+
+// filename_from_url derives a safe file name from a URL.
+pub fn filename_from_url(u string) string {
+	mut s := u
+	q := s.index('?') or { -1 }
+	if q >= 0 {
+		s = s[..q]
+	}
+	h := s.index('#') or { -1 }
+	if h >= 0 {
+		s = s[..h]
+	}
+	s = s.all_after_last('/')
+	return safe_filename(s)
+}
+
+// unique_out appends (1), (2), ... until dir/name does not exist.
+pub fn unique_out(dir string, name string) string {
+	if !os.exists(os.join_path(dir, name)) {
+		return name
+	}
+	mut base := name
+	mut ext := ''
+	dot := name.last_index_u8(`.`)
+	if dot > 0 {
+		base = name[..dot]
+		ext = name[dot..]
+	}
+	mut i := 1
+	mut cand := name
+	for {
+		cand = '${base} (${i})${ext}'
+		if !os.exists(os.join_path(dir, cand)) {
+			break
+		}
+		i++
+	}
+	return cand
+}
