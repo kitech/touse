@@ -1,6 +1,6 @@
 module http
 
-import json
+import vcp.json
 
 // JsonBodyError marks a request body that failed to decode as JSON.
 pub struct JsonBodyError {
@@ -43,7 +43,7 @@ pub fn (r &Request) body_text() string {
 // json decodes the request body as JSON. A decode failure is returned as
 // JsonBodyError; the server turns that into a 400 response.
 pub fn (r &Request) json[T]() !T {
-	return json.decode(T, r.body.bytestr()) or {
+	return json.decode[T](r.body.bytestr()) or {
 		return IError(JsonBodyError{
 			message: err.msg()
 		})

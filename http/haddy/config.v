@@ -1,6 +1,6 @@
 module haddy
 
-import json
+import vcp.json
 import os
 import strconv
 
@@ -98,7 +98,7 @@ pub fn load_config(path string) !Config {
 
 // parse_json_config decodes and prepares a native JSON config.
 pub fn parse_json_config(text string, base_dir string) !Config {
-	mut cfg := json.decode(Config, text) or { return error('json: ${err}') }
+	mut cfg := json.decode[Config](text) or { return error('json: ${err}') }
 	cfg.base_dir = base_dir
 	cfg.prepare()!
 	return cfg

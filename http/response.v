@@ -1,6 +1,6 @@
 module http
 
-import json
+import vcp.json
 
 // Response is filled by a handler and then written once by the server.
 pub struct Response {

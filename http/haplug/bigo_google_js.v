@@ -1,6 +1,6 @@
 module haplug
 
-import json
+import vcp.json
 import touse.htmpar
 import touse.qjs
 
@@ -13,7 +13,8 @@ struct BigoGoogleJsResult {
 	err      string
 }
 
-struct BigoGoogleJsCapture {
+pub struct BigoGoogleJsCapture {
+pub:
 	cookie   string
 	redirect string
 	beacons  []string
@@ -197,7 +198,7 @@ fn bigo_google_js_solve(html string, page_url string) BigoGoogleJsResult {
 			err: 'capture: ${err.msg()}'
 		}
 	}
-	capture := json.decode(BigoGoogleJsCapture, capture_text) or {
+	capture := json.decode[BigoGoogleJsCapture](capture_text) or {
 		return BigoGoogleJsResult{
 			err: 'capture json: ${err.msg()}'
 		}

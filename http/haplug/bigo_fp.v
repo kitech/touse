@@ -1,6 +1,6 @@
 module haplug
 
-import json
+import vcp.json
 import time
 
 // bigo_fp_urls is the built-in probe list for --fpcheck. Each endpoint echoes
@@ -64,7 +64,8 @@ pub mut:
 
 // BigoFpDoc accepts both the nested peet /api/all shape and the flat
 // browserleaks /json and peet /api/clean shape. Missing fields stay empty.
-struct BigoFpDoc {
+pub struct BigoFpDoc {
+pub:
 	user_agent   string
 	http_version string
 	ja4          string
@@ -76,12 +77,14 @@ struct BigoFpDoc {
 	http2        BigoFpHttp2
 }
 
-struct BigoFpTls {
+pub struct BigoFpTls {
+pub:
 	ja4      string
 	ja3_hash string
 }
 
-struct BigoFpHttp2 {
+pub struct BigoFpHttp2 {
+pub:
 	akamai_fingerprint string
 }
 
@@ -174,7 +177,7 @@ fn bigo_fp_probe(client &BigoClient, url string, ch chan BigoFpResult) {
 }
 
 fn bigo_fp_parse_row(url string, body string) !BigoFpResult {
-	doc := json.decode(BigoFpDoc, body) or { return error('invalid probe response') }
+	doc := json.decode[BigoFpDoc](body) or { return error('invalid probe response') }
 	mut row := BigoFpResult{
 		url:        url
 		ja4:        bigo_fp_first(doc.ja4, doc.tls.ja4)

@@ -1,6 +1,6 @@
 module haplug
 
-import json
+import vcp.json
 import net.urllib
 import touse.github
 import touse.htmpar
@@ -30,40 +30,48 @@ fn bigo_github_sink_write(userdata voidptr, data &char, len usize) int {
 }
 
 // BigoGithubApiBody is the subset of /search/repositories that is rendered.
-struct BigoGithubApiBody {
+pub struct BigoGithubApiBody {
+pub:
 	items []BigoGithubApiItem
 }
 
-struct BigoGithubApiItem {
+pub struct BigoGithubApiItem {
+pub:
 	full_name   string
 	html_url    string
 	description string
 }
 
 // BigoGithubEmbedded is the react-app payload embedded in the web search page.
-struct BigoGithubEmbedded {
+pub struct BigoGithubEmbedded {
+pub:
 	payload BigoGithubPayload
 }
 
-struct BigoGithubPayload {
+pub struct BigoGithubPayload {
+pub:
 	blackbird_search_route BigoGithubRoute @[json: 'blackbirdSearchRoute']
 }
 
-struct BigoGithubRoute {
+pub struct BigoGithubRoute {
+pub:
 	results []BigoGithubItem
 }
 
-struct BigoGithubItem {
+pub struct BigoGithubItem {
+pub:
 	hl_name              string
 	hl_trunc_description string
 	repo                 BigoGithubRepoWrap
 }
 
-struct BigoGithubRepoWrap {
+pub struct BigoGithubRepoWrap {
+pub:
 	repository BigoGithubRepo
 }
 
-struct BigoGithubRepo {
+pub struct BigoGithubRepo {
+pub:
 	name        string
 	owner_login string
 }
@@ -120,7 +128,7 @@ fn bigo_github_api_search(opts BigoOptions, q string) (int, string, string) {
 }
 
 fn bigo_parse_github_api(body string) ![]BigoResult {
-	doc := json.decode(BigoGithubApiBody, body) or { return error('invalid api json') }
+	doc := json.decode[BigoGithubApiBody](body) or { return error('invalid api json') }
 	mut out := []BigoResult{}
 	mut seen := map[string]bool{}
 	for item in doc.items {
@@ -156,7 +164,7 @@ fn bigo_github_extract_embedded(body string) ?string {
 }
 
 fn bigo_parse_github_embedded(text string) ![]BigoResult {
-	doc := json.decode(BigoGithubEmbedded, text) or { return error('invalid embedded json') }
+	doc := json.decode[BigoGithubEmbedded](text) or { return error('invalid embedded json') }
 	mut out := []BigoResult{}
 	mut seen := map[string]bool{}
 	for item in doc.payload.blackbird_search_route.results {
