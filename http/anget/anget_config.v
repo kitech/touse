@@ -61,7 +61,39 @@ pub fn (c &ConfigStore) load() ! {
 	text := os.read_file(c.path)!
 	cfg := json.decode[EngineConfig](text) or { return error('config.json: ${err}') }
 	c.mu.lock()
-	mut next := cfg
+	// 旧配置可能缺少新字段：先取默认值，再用非空/非零值覆盖，避免被零值冲掉。
+	mut next := EngineConfig{}
+	if cfg.backend != '' {
+		next.backend = cfg.backend
+	}
+	next.download_dir = cfg.download_dir
+	if cfg.max_concurrent > 0 {
+		next.max_concurrent = cfg.max_concurrent
+	}
+	next.global_max_speed = cfg.global_max_speed
+	if cfg.user_agent != '' {
+		next.user_agent = cfg.user_agent
+	}
+	next.proxy = cfg.proxy
+	if cfg.connect_timeout > 0 {
+		next.connect_timeout = cfg.connect_timeout
+	}
+	next.allow_cors = cfg.allow_cors
+	if cfg.ui_poll_default > 0 {
+		next.ui_poll_default = cfg.ui_poll_default
+	}
+	if cfg.aria2_path != '' {
+		next.aria2_path = cfg.aria2_path
+	}
+	if cfg.split > 0 {
+		next.split = cfg.split
+	}
+	if cfg.max_connection_per_server > 0 {
+		next.max_connection_per_server = cfg.max_connection_per_server
+	}
+	if cfg.min_split_size != '' {
+		next.min_split_size = cfg.min_split_size
+	}
 	if next.max_concurrent < 1 {
 		next.max_concurrent = 1
 	}

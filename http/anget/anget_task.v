@@ -237,25 +237,24 @@ pub fn (m &TaskManager) next_id() string {
 }
 
 pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
-	id := m.next_id()
-	now := time.now().unix()
-	t := Task{
-		id:        id
-		backend:   opts.backend
-		status:    if opts.pause { status_paused } else { status_waiting }
-		phase:     'queued'
-		urls:      opts.urls
-		out:       opts.out
-		dir:       opts.dir
-		headers:   opts.headers
-		max_speed: opts.max_speed
-		max_tries: opts.max_tries
-		created:   now
-	}
 	m.mu.lock()
+	m.seq++
+	id := 't${m.seq}'
+	out := m.unique_out_locked(opts.dir, opts.out)
+	now := time.now().unix()
 	m.rev++
 	task := Task{
-		...t
+		id:          id
+		backend:     opts.backend
+		status:      if opts.pause { status_paused } else { status_waiting }
+		phase:       'queued'
+		urls:        opts.urls
+		out:         out
+		dir:         opts.dir
+		headers:     opts.headers
+		max_speed:   opts.max_speed
+		max_tries:   opts.max_tries
+		created:     now
 		updated_rev: m.rev
 	}
 	m.tasks[id] = task
@@ -263,6 +262,37 @@ pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
 	m.mu.unlock()
 	m.save() or {}
 	return task
+}
+
+// unique_out_locked picks a free file name; the caller must hold m.mu.
+fn (m &TaskManager) unique_out_locked(dir string, name string) string {
+	mut out := if name == '' { 'download' } else { name }
+	mut base := out
+	mut ext := ''
+	dot := out.last_index_u8(`.`)
+	if dot > 0 {
+		base = out[..dot]
+		ext = out[dot..]
+	}
+	mut i := 1
+	for {
+		mut used := os.exists(os.join_path(dir, out))
+		if !used {
+			for id in m.order {
+				t := m.tasks[id] or { continue }
+				if !t.deleted && t.dir == dir && t.out == out {
+					used = true
+					break
+				}
+			}
+		}
+		if !used {
+			return out
+		}
+		out = '${base} (${i})${ext}'
+		i++
+	}
+	return out
 }
 
 pub fn (m &TaskManager) get(id string) ?Task {
@@ -795,8 +825,8 @@ pub fn (m &TaskManager) counts() TaskCounts {
 
 pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 	m.mu.lock()
-	mut views := []TaskView{}
 	mut removed := []string{}
+	mut matched := []TaskView{}
 	for id in m.order {
 		t := m.tasks[id] or { continue }
 		if t.deleted {
@@ -814,19 +844,19 @@ pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 			continue
 		}
 		if f.q != '' {
-			mut hay := t.out.to_lower() + ' ' + t.urls.join(' ').to_lower()
+			hay := t.out.to_lower() + ' ' + t.urls.join(' ').to_lower()
 			if !hay.contains(f.q.to_lower()) {
 				continue
 			}
 		}
-		views << t.view()
+		matched << t.view()
 	}
-	total := views.len
+	total := matched.len
 	mut sort_key := f.sort
 	if sort_key == '' {
 		sort_key = 'created'
 	}
-	sort_views(mut views, sort_key, f.order == 'desc')
+	sort_views(mut matched, sort_key, f.order == 'desc')
 	limit := f.limit
 	if limit <= 0 {
 		limit = 50
@@ -838,16 +868,28 @@ pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 	if start < 0 {
 		start = 0
 	}
-	if start > views.len {
-		start = views.len
+	if start > matched.len {
+		start = matched.len
 	}
 	end := start + limit
-	if end > views.len {
-		end = views.len
+	if end > matched.len {
+		end = matched.len
+	}
+	mut tasks := matched[start..end]
+	if f.since > 0 {
+		// 增量：在当前页范围内只返回有变化的任务，运行中/等待中的任务
+		// 始终返回（进度更新不 bump rev）。
+		mut changed := []TaskView{}
+		for v in tasks {
+			if v.updated_rev > f.since || v.status in [status_running, status_waiting] {
+				changed << v
+			}
+		}
+		tasks = changed.clone()
 	}
 	m.mu.unlock()
 	return TaskList{
-		tasks:   views[start..end]
+		tasks:   tasks
 		total:   total
 		removed: removed
 	}
@@ -946,9 +988,18 @@ pub fn (m &TaskManager) load() ! {
 	m.seq = pf.seq
 	for t in pf.tasks {
 		mut tt := t
-		if tt.status == status_running {
+		if tt.status == status_running || tt.status == status_waiting {
 			tt.status = status_waiting
 			tt.phase = 'queued'
+		}
+		// 重启后旧的控制标志必须清除，否则任务会永远停在队列里。
+		tt.pause_requested = false
+		tt.cancel_requested = false
+		tt.speed = 0
+		tt.eta = 0
+		// aria2 daemon 重启后旧 GID 失效，清空后重新提交。
+		if tt.backend == 'aria2' {
+			tt.gid = ''
 		}
 		if tt.id == '' {
 			continue

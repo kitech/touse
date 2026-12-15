@@ -345,6 +345,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 		})
 		if conf.backend == 'aria2' {
 			a.ensure_aria2()
+			a.scheduler.kick()
 		}
 		if a.aria2.started {
 			a.aria2.configure(conf.max_concurrent, conf.global_max_speed, conf.split,
@@ -645,10 +646,9 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		return
 	}
 	name := if out != '' { safe_filename(out) } else { filename_from_url(valid[0]) }
-	final_out := unique_out(dir, name)
 	task := a.manager.add(AddTaskOptions{
 		urls:      valid
-		out:       final_out
+		out:       name
 		dir:       dir
 		backend:   if backend != '' { backend } else { conf.backend }
 		headers:   headers

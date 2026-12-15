@@ -116,3 +116,10 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .st-paused .bar { background: #e0a030; }
 .st-waiting .bar { background: #9a9a9a; }
 .st-canceled .bar { background: #777; }
+
+/* ---- request loading ---- */
+.loading { margin-left: 10px; font-size: 11px; }
+.theme-dark .loading { color: #e0a030; }
+.theme-light .loading { color: #b26a00; }
+tr.loading-row td { text-align: center; padding: 20px 0; }
+button[disabled] { opacity: 0.5; }
