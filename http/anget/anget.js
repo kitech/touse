@@ -390,6 +390,16 @@
 			}
 		}
 		d.appendChild(tbl);
+		var logBox = el('pre', 'task-log', '加载日志...');
+		d.appendChild(logBox);
+		xhr('GET', API + 'tasks/' + encodeURIComponent(t.id) + '/log?tail=50', null, function (status, data) {
+			logBox.innerHTML = '';
+			if (status === 200 && data && data.ok) {
+				logBox.appendChild(document.createTextNode(data.data.join('\n')));
+			} else {
+				logBox.appendChild(document.createTextNode('（无日志）'));
+			}
+		});
 	}
 
 	function addDetailRow(tbl, k, v) {

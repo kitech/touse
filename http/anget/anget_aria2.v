@@ -352,11 +352,13 @@ pub fn (c &Aria2Client) sync(mgr &TaskManager) {
 			}
 			'complete' {
 				if t.status != status_complete {
+					mgr.append_log(id, 'aria2: complete')
 					mgr.mark_complete(id)
 				}
 			}
 			'error' {
 				if t.status != status_error {
+					mgr.append_log(id, 'aria2: error ${at.error_message} (${at.error_code})')
 					mgr.mark_error(id, 'aria2: ${at.error_message} (${at.error_code})')
 				}
 			}
@@ -396,10 +398,12 @@ pub fn aria2_run(mgr &TaskManager, client &Aria2Client, id string, opts Download
 		o['header'] = t.headers[0]
 	}
 	gid := client.add_uri(t.urls, o) or {
+		mgr.append_log(id, 'aria2: submit failed: ${err.msg()}')
 		mgr.mark_error(id, err.msg())
 		return
 	}
 	mgr.set_gid(id, gid)
+	mgr.append_log(id, 'aria2: submitted gid=${gid}')
 	mgr.mark_running(id)
 }
 

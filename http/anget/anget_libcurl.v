@@ -49,6 +49,7 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	if os.exists(part) {
 		offset = os.file_size(part)
 	}
+	mgr.append_log(id, 'libcurl: start ${url} offset=${offset}')
 	mut c := curlv.new()
 	c.url(url)
 	c.useragent(opts.user_agent)
@@ -82,14 +83,18 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		mgr.set_resume_info(id, header_value(c.response_headers(), 'etag'), header_value(c.response_headers(), 'last-modified'))
 		cur := mgr.get(id) or { return }
 		if cur.cancel_requested {
+			mgr.append_log(id, 'libcurl: canceled')
 			mgr.mark_canceled(id)
 			os.rm(part) or {}
 		} else if cur.pause_requested {
+			mgr.append_log(id, 'libcurl: paused at ${cur.done}')
 			mgr.mark_paused(id)
 		} else if offset > 0 {
 			os.rm(part) or {}
+			mgr.append_log(id, 'libcurl: resume failed: ${err.msg()}')
 			mgr.mark_error(id, 'resume failed (${err.msg()}); partial file removed')
 		} else {
+			mgr.append_log(id, 'libcurl: error: ${err.msg()}')
 			mgr.mark_error(id, err.msg())
 		}
 		return
@@ -113,6 +118,7 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		mgr.mark_error(id, 'rename failed: ${err.msg()}')
 		return
 	}
+	mgr.append_log(id, 'libcurl: complete ${final}')
 	mgr.mark_complete(id)
 }
 

@@ -1,6 +1,8 @@
 module anget
 
 import os
+import sync
+import time
 import touse.http
 
 // Options are the startup parameters passed by haddy.
@@ -19,6 +21,9 @@ pub mut:
 	scheduler &Scheduler
 	config    &ConfigStore
 	aria2     &Aria2Client
+mut:
+	log_mu &sync.Mutex = unsafe { nil }
+	logs   []string
 }
 
 // new creates the data directory, loads config and tasks, and starts the
@@ -66,6 +71,7 @@ pub fn new(opts Options) !&App {
 		scheduler: sched
 		config:    cfg
 		aria2:     aria
+		log_mu:    sync.new_mutex()
 	}
 	if backend == 'aria2' {
 		app.ensure_aria2()
@@ -81,8 +87,10 @@ fn (a &App) ensure_aria2() {
 	}
 	a.aria2.start() or {
 		eprintln('anget: aria2: ${err}')
+		a.log('aria2 start failed: ${err}')
 		return
 	}
+	a.log('aria2 rpc started on 127.0.0.1:${a.aria2.port}')
 	spawn aria2_poll_loop(a.aria2, a.manager)
 }
 
@@ -253,4 +261,23 @@ pub fn unique_out(dir string, name string) string {
 		i++
 	}
 	return cand
+}
+
+// log appends one line to the server log ring.
+pub fn (a &App) log(line string) {
+	a.log_mu.lock()
+	a.logs << '[${time.now().unix()}] ' + line
+	if a.logs.len > 500 {
+		a.logs = a.logs[a.logs.len - 500..]
+	}
+	a.log_mu.unlock()
+}
+
+pub fn (a &App) log_tail(tail int) []string {
+	a.log_mu.lock()
+	defer {
+		a.log_mu.unlock()
+	}
+	n := if tail <= 0 || tail > a.logs.len { a.logs.len } else { tail }
+	return a.logs[a.logs.len - n..]
 }

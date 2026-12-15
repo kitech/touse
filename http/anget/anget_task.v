@@ -67,6 +67,7 @@ pub mut:
 	cancel_requested bool
 	files          []TaskFile
 	speed_history  []i64
+	logs           []string
 mut:
 	last_bytes i64
 	last_time  i64
@@ -320,6 +321,34 @@ pub fn (m &TaskManager) set_gid(id string, gid string) {
 		t.gid = gid
 		m.tasks[id] = t
 	}
+}
+
+// append_log adds one line to a task's in-memory log ring (max 200).
+pub fn (m &TaskManager) append_log(id string, line string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.logs << line
+		if t.logs.len > 200 {
+			t.logs = t.logs[t.logs.len - 200..]
+		}
+		m.tasks[id] = t
+	}
+}
+
+// task_log returns the last tail lines of a task log.
+pub fn (m &TaskManager) task_log(id string, tail int) ?[]string {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if t := m.tasks[id] {
+		n := if tail <= 0 || tail > t.logs.len { t.logs.len } else { tail }
+		return t.logs[t.logs.len - n..]
+	}
+	return none
 }
 
 // update_from_backend copies progress reported by aria2 without touching rev.
@@ -895,7 +924,10 @@ fn (m &TaskManager) snapshot_tasks() []Task {
 	mut out := []Task{}
 	for id in m.order {
 		if t := m.tasks[id] {
-			out << t
+			mut tt := t
+			// 日志只在内存保留，不写入 tasks.json
+			tt.logs = []
+			out << tt
 		}
 	}
 	return out

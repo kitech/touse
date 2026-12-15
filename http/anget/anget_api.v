@@ -161,6 +161,13 @@ pub mut:
 	rev  u64
 }
 
+pub struct LogEnvelope {
+pub mut:
+	ok   bool = true
+	data []string
+	rev  u64
+}
+
 // AddTaskRequest is the JSON body accepted by POST /tasks.
 pub struct AddTaskRequest {
 pub mut:
@@ -305,6 +312,13 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				})
 				return
 			}
+			'log' {
+				res.json(LogEnvelope{
+					data: a.log_tail(params.first('tail').int())
+					rev:  rev
+				})
+				return
+			}
 			else {}
 		}
 	}
@@ -344,6 +358,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			data: result
 			rev:  a.manager.current_rev()
 		})
+		a.log('config updated: ${result.applied.join(',')}')
 		return
 	}
 
@@ -415,6 +430,26 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					rev:  a.manager.current_rev()
 				})
 				return
+			}
+		}
+		if parts.len >= 3 && method == 'GET' {
+			match parts[2] {
+				'log' {
+					lines := a.manager.task_log(id, params.first('tail').int()) or {
+						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
+						return
+					}
+					res.json(LogEnvelope{
+						data: lines
+						rev:  rev
+					})
+					return
+				}
+				'file' {
+					a.send_task_file(id, mut req, mut res)
+					return
+				}
+				else {}
 			}
 		}
 		if parts.len >= 3 && method == 'POST' {
@@ -630,6 +665,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		data: task.view()
 		rev:  a.manager.current_rev()
 	})
+	a.log('task ${task.id} added ${valid[0]}')
 }
 
 // stop_task stops a running/waiting task on its backend before deletion.
@@ -664,4 +700,68 @@ fn (a &App) bulk(action string, ids []string) BulkResult {
 		}
 	}
 	return a.manager.bulk(action, ids)
+}
+
+// send_task_file streams a completed download, honoring a single Range.
+fn (a &App) send_task_file(id string, mut req http.Request, mut res http.Response) {
+	t := a.manager.get(id) or {
+		res.set_status(404)
+		res.text('task not found\n')
+		return
+	}
+	if t.status != status_complete {
+		res.set_status(404)
+		res.text('task is not complete\n')
+		return
+	}
+	path := os.join_path(t.dir, t.out)
+	if !os.exists(path) {
+		res.set_status(404)
+		res.text('file not found\n')
+		return
+	}
+	size := i64(os.file_size(path))
+	mut start := i64(0)
+	mut end := size - 1
+	mut partial := false
+	range_header := req.header('range') or { '' }
+	if range_header.starts_with('bytes=') {
+		segs := range_header[6..].split('-')
+		if segs.len == 2 {
+			if segs[0] == '' && segs[1] != '' {
+				n := segs[1].i64()
+				start = if n < size { size - n } else { 0 }
+				end = size - 1
+			} else if segs[0] != '' {
+				start = segs[0].i64()
+				if segs[1] != '' {
+					end = segs[1].i64()
+				}
+			}
+			partial = true
+		}
+	}
+	if start < 0 {
+		start = 0
+	}
+	if end >= size {
+		end = size - 1
+	}
+	if partial && (start > end || start >= size) {
+		res.set_status(416)
+		res.header('Content-Range', 'bytes */${size}')
+		res.text('range not satisfiable\n')
+		return
+	}
+	res.header('Accept-Ranges', 'bytes')
+	res.header('Content-Disposition', 'attachment; filename="${t.out}"')
+	res.header('Content-Type', 'application/octet-stream')
+	res.file_path = path
+	res.file_size = size
+	res.file_offset = start
+	res.file_length = end - start + 1
+	if partial {
+		res.set_status(206)
+		res.header('Content-Range', 'bytes ${start}-${end}/${size}')
+	}
 }
