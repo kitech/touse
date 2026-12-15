@@ -1503,6 +1503,18 @@ fn (mut t Tray) reply_empty(call voidptr) {
 	t.send_msg(msg)
 }
 
+fn (mut t Tray) reply_int_array(call voidptr, values []int) {
+	msg := new_method_return(t.lib, call) or { return }
+	mut it := iter_init_append(t.lib, msg)
+	mut sub := DBusMessageIter{}
+	open_container(t.lib, &it, dbus_type_array, 'i', &sub) or { msg_unref(t.lib, msg); return }
+	for value in values {
+		append_int32(t.lib, &sub, value) or { msg_unref(t.lib, msg); return }
+	}
+	close_container(t.lib, &it, &sub) or { msg_unref(t.lib, msg); return }
+	t.send_msg(msg)
+}
+
 fn (mut t Tray) reply_string(call voidptr, s string) {
 	msg := new_method_return(t.lib, call) or { return }
 	mut it := iter_init_append(t.lib, msg)
@@ -1871,6 +1883,30 @@ fn (mut t Tray) handle_get_group_properties(call voidptr) {
 	t.send_msg(msg)
 }
 
+fn (mut t Tray) dispatch_event(id int, event_id string) bool {
+	if id !in t.snapshot {
+		return false
+	}
+	if event_id != 'clicked' {
+		return true
+	}
+	mut s := t.snapshot[id]
+	if s.kind == .check || s.kind == .radio {
+		s.checked = !s.checked
+		t.snapshot[id] = s
+		if t.menu != nil {
+			if item := find_item(t.menu.items, id) {
+				item.checked = s.checked
+			}
+		}
+	}
+	if s.on_click != nil {
+		s.on_click(s.user_data, id, s.checked)
+	}
+	t.emit_items_properties_updated(id, s.checked)
+	return true
+}
+
 fn (mut t Tray) handle_event(call voidptr) {
 	mut args := msg_iter(t.lib, call) or { return }
 	id := get_int32(t.lib, &args.it)
@@ -1878,25 +1914,31 @@ fn (mut t Tray) handle_event(call voidptr) {
 		return
 	}
 	event_id := get_string(t.lib, &args.it)
-	if event_id != 'clicked' {
-		return
-	}
-	if id in t.snapshot {
-		mut s := t.snapshot[id]
-		if s.kind == .check || s.kind == .radio {
-			s.checked = !s.checked
-			t.snapshot[id] = s
-			if t.menu != nil {
-				if item := find_item(t.menu.items, id) {
-					item.checked = s.checked
-				}
+	t.dispatch_event(id, event_id)
+}
+
+fn (mut t Tray) handle_event_group(call voidptr) {
+	mut args := msg_iter(t.lib, call) or { return }
+	mut errors := []int{}
+	if get_arg_type(t.lib, &args.it) == dbus_type_array {
+		mut sub := DBusMessageIter{}
+		iter_recurse(t.lib, &args.it, &sub)
+		for {
+			if get_arg_type(t.lib, &sub) != dbus_type_struct { break }
+			mut st := DBusMessageIter{}
+			iter_recurse(t.lib, &sub, &st)
+			id := get_int32(t.lib, &st)
+			mut event_id := ''
+			if iter_next(t.lib, &st) {
+				event_id = get_string(t.lib, &st)
 			}
+			if !t.dispatch_event(id, event_id) {
+				errors << id
+			}
+			if !iter_next(t.lib, &sub) { break }
 		}
-		if s.on_click != nil {
-			s.on_click(s.user_data, id, s.checked)
-		}
-		t.emit_items_properties_updated(id, s.checked)
 	}
+	t.reply_int_array(call, errors)
 }
 
 fn (mut t Tray) handle_about_to_show(call voidptr) {
@@ -1958,7 +2000,7 @@ fn (mut t Tray) handle_message(msg voidptr) {
 			'GetGroupProperties' { t.handle_get_group_properties(msg) }
 			'GetProperty' { t.handle_get_property(msg) }
 			'Event' { t.handle_event(msg) }
-			'EventGroup' { t.reply_empty(msg) }
+			'EventGroup' { t.handle_event_group(msg) }
 			'AboutToShow' { t.handle_about_to_show(msg) }
 			'AboutToShowGroup' { t.handle_about_to_show_group(msg) }
 			else { t.reply_error(msg, 'org.freedesktop.DBus.Error.UnknownMethod', 'unknown menu method $member') }
