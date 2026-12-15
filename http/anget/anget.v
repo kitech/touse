@@ -188,9 +188,33 @@ fn normalize_path(p string) string {
 	return '/' + parts.join('/')
 }
 
+// real_path_of returns the real path of p, resolving the existing ancestor and
+// appending the not-yet-existing remainder.
+fn real_path_of(p string) string {
+	mut cur := p
+	mut rest := []string{}
+	for {
+		if os.exists(cur) {
+			mut full := os.real_path(cur)
+			for i := rest.len - 1; i >= 0; i-- {
+				full = os.join_path(full, rest[i])
+			}
+			return normalize_path(full)
+		}
+		parent := os.dir(cur)
+		if parent == '' || parent == cur {
+			return normalize_path(p)
+		}
+		rest << os.base(cur)
+		cur = parent
+	}
+	return normalize_path(p)
+}
+
 // resolve_download_dir confines a requested directory to the configured base.
 pub fn resolve_download_dir(base string, requested string) !string {
 	b := normalize_path(expand_home(base))
+	os.mkdir_all(b) or {}
 	if requested == '' {
 		return b
 	}
@@ -201,6 +225,11 @@ pub fn resolve_download_dir(base string, requested string) !string {
 	n := normalize_path(r)
 	if n != b && !n.starts_with(b + '/') {
 		return error('directory escapes the download base: ${requested}')
+	}
+	breal := normalize_path(os.real_path(b))
+	nreal := real_path_of(n)
+	if nreal != breal && !nreal.starts_with(breal + '/') {
+		return error('directory escapes the download base (symlink): ${requested}')
 	}
 	return n
 }

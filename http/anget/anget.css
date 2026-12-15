@@ -63,6 +63,13 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .view-simple .col-eta,
 .view-simple .task-url { display: none; }
 
+/* column visibility from page settings */
+.hide-col-size .col-size,
+.hide-col-speed .col-speed,
+.hide-col-eta .col-eta,
+.hide-col-status .col-status,
+.hide-col-actions .col-actions { display: none; }
+
 /* ---- dark theme (default) ---- */
 .theme-dark { background: #1e1e1e; color: #d4d4d4; }
 .theme-dark a { color: #4ea1ff; }
@@ -123,3 +130,5 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .theme-light .loading { color: #b26a00; }
 tr.loading-row td { text-align: center; padding: 20px 0; }
 button[disabled] { opacity: 0.5; }
+.speed-chart { display: block; width: 100%; height: 100px; margin-top: 8px; border: 1px solid #3c3c3c; }
+#dir-list { margin-left: 6px; }

@@ -276,7 +276,8 @@ fn (m &TaskManager) unique_out_locked(dir string, name string) string {
 	}
 	mut i := 1
 	for {
-		mut used := os.exists(os.join_path(dir, out))
+		full := os.join_path(dir, out)
+		mut used := os.exists(full) || os.is_link(full) || os.is_link(full + '.part')
 		if !used {
 			for id in m.order {
 				t := m.tasks[id] or { continue }
@@ -429,6 +430,82 @@ pub fn (m &TaskManager) ids() []string {
 	return m.order.clone()
 }
 
+// active_count counts non-deleted tasks.
+pub fn (m &TaskManager) active_count() int {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	mut n := 0
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if !t.deleted {
+			n++
+		}
+	}
+	return n
+}
+
+// ids_matching returns the ids of non-deleted tasks matching a filter.
+pub fn (m &TaskManager) ids_matching(f TaskFilter) []string {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	statuses := f.status.split(',').map(it.trim_space()).filter(it != '' && it != 'all')
+	mut out := []string{}
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if t.deleted {
+			continue
+		}
+		if statuses.len > 0 && t.status !in statuses {
+			continue
+		}
+		if f.backend != '' && t.backend != f.backend {
+			continue
+		}
+		if f.q != '' && !(t.out.to_lower() + ' ' + t.urls.join(' ').to_lower()).contains(f.q.to_lower()) {
+			continue
+		}
+		out << t.id
+	}
+	return out
+}
+
+pub fn (m &TaskManager) set_files(id string, files []TaskFile) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.files = files
+		m.tasks[id] = t
+	}
+}
+
+pub fn (m &TaskManager) set_resumable(id string, ok bool) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.resumable = ok
+		m.tasks[id] = t
+	}
+}
+
+pub fn (m &TaskManager) set_connections(id string, n int) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.connections = n
+		m.tasks[id] = t
+	}
+}
+
 // set_resume_info remembers ETag/Last-Modified for If-Range resume checks.
 pub fn (m &TaskManager) set_resume_info(id string, etag string, last_modified string) {
 	if etag == '' && last_modified == '' {
@@ -551,6 +628,14 @@ pub fn (m &TaskManager) progress(id string, done i64, total i64) {
 		t.done = done
 		if total > 0 {
 			t.total = total
+		}
+		if t.files.len > 0 {
+			mut fi := t.files[0]
+			fi.done = done
+			if total > 0 {
+				fi.total = total
+			}
+			t.files[0] = fi
 		}
 		if t.last_time > 0 && now > t.last_time {
 			elapsed := now - t.last_time
@@ -827,6 +912,7 @@ pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 	m.mu.lock()
 	mut removed := []string{}
 	mut matched := []TaskView{}
+	statuses := f.status.split(',').map(it.trim_space()).filter(it != '' && it != 'all')
 	for id in m.order {
 		t := m.tasks[id] or { continue }
 		if t.deleted {
@@ -837,7 +923,7 @@ pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 				continue
 			}
 		}
-		if f.status != '' && f.status != 'all' && t.status != f.status {
+		if statuses.len > 0 && t.status !in statuses {
 			continue
 		}
 		if f.backend != '' && t.backend != f.backend {

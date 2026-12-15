@@ -20,6 +20,9 @@ pub mut:
 	split            int = 5
 	max_connection_per_server int = 1
 	min_split_size   string = '20M'
+	block_private_hosts bool
+	max_tasks        int = 1000
+	max_urls         int = 16
 }
 
 // ConfigPatchResult reports what a config update changed.
@@ -93,6 +96,13 @@ pub fn (c &ConfigStore) load() ! {
 	}
 	if cfg.min_split_size != '' {
 		next.min_split_size = cfg.min_split_size
+	}
+	next.block_private_hosts = cfg.block_private_hosts
+	if cfg.max_tasks > 0 {
+		next.max_tasks = cfg.max_tasks
+	}
+	if cfg.max_urls > 0 {
+		next.max_urls = cfg.max_urls
 	}
 	if next.max_concurrent < 1 {
 		next.max_concurrent = 1
@@ -194,6 +204,24 @@ pub fn (c &ConfigStore) update(patch map[string][]string) ConfigPatchResult {
 			'min_split_size' {
 				if value != '' {
 					next.min_split_size = value
+					result.applied << key
+				}
+			}
+			'block_private_hosts' {
+				next.block_private_hosts = value in ['1', 'true', 'yes', 'on']
+				result.applied << key
+			}
+			'max_tasks' {
+				n := value.int()
+				if n >= 1 {
+					next.max_tasks = n
+					result.applied << key
+				}
+			}
+			'max_urls' {
+				n := value.int()
+				if n >= 1 {
+					next.max_urls = n
 					result.applied << key
 				}
 			}

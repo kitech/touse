@@ -14,7 +14,8 @@
 		backend: '',
 		view_mode: 'detailed',
 		confirm_delete: true,
-		auto_refresh: true
+		auto_refresh: true,
+		columns: ['size', 'speed', 'eta', 'status', 'actions']
 	};
 
 	var state = {
@@ -32,8 +33,10 @@
 		loadingFirst: true,
 		timer: null,
 		ui: loadUi(),
+		token: loadToken(),
 		stats: null,
-		detailId: ''
+		detailId: '',
+		detailTimer: null
 	};
 
 	function loadUi() {
@@ -58,6 +61,14 @@
 		try {
 			window.localStorage.setItem('anget.ui', JSON.stringify(state.ui));
 		} catch (e) {}
+	}
+
+	function loadToken() {
+		try { return window.localStorage.getItem('anget.token') || ''; } catch (e) { return ''; }
+	}
+
+	function saveToken(t) {
+		try { window.localStorage.setItem('anget.token', t); } catch (e) {}
 	}
 
 	function $(id) { return document.getElementById(id); }
@@ -109,6 +120,7 @@
 			cb(0, null, '', seq);
 		}, timeout);
 		r.open(method, url, true);
+		if (state.token) { r.setRequestHeader('X-Anget-Token', state.token); }
 		if (body) { r.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded'); }
 		r.onreadystatechange = function () {
 			if (r.readyState !== 4 || done) { return; }
@@ -482,6 +494,8 @@
 		$('detail').className = 'panel';
 		$('detail').innerHTML = '';
 		$('detail').appendChild(el('div', '', '加载中…'));
+		if (state.detailTimer) { window.clearInterval(state.detailTimer); }
+		state.detailTimer = window.setInterval(function () { refreshDetailChart(id); }, 1000);
 		xhr('GET', API + 'tasks/' + encodeURIComponent(id), null, function (status, data) {
 			if (status !== 200 || !data || !data.ok) {
 				$('detail').innerHTML = '';
@@ -519,6 +533,13 @@
 			}
 		}
 		d.appendChild(tbl);
+		var chart = document.createElement('canvas');
+		chart.id = 'speed-chart';
+		chart.className = 'speed-chart';
+		chart.width = 600;
+		chart.height = 100;
+		d.appendChild(chart);
+		drawSpeedChart(chart, t.speed_history);
 		var logBox = el('pre', 'task-log', '加载日志...');
 		d.appendChild(logBox);
 		xhr('GET', API + 'tasks/' + encodeURIComponent(t.id) + '/log?tail=50', null, function (status, data) {
@@ -538,14 +559,64 @@
 		tbl.appendChild(tr);
 	}
 
+	function drawSpeedChart(canvas, hist) {
+		var ctx = canvas.getContext('2d');
+		if (!ctx) { return; }
+		var w = canvas.width;
+		var h = canvas.height;
+		var light = document.body.className.indexOf('theme-light') >= 0;
+		ctx.clearRect(0, 0, w, h);
+		ctx.strokeStyle = light ? '#dddddd' : '#3c3c3c';
+		ctx.lineWidth = 1;
+		var i;
+		for (i = 0; i <= 4; i++) {
+			var gy = Math.floor(h * i / 4) + 0.5;
+			ctx.beginPath();
+			ctx.moveTo(0, gy);
+			ctx.lineTo(w, gy);
+			ctx.stroke();
+		}
+		if (!hist || hist.length === 0) { return; }
+		var max = 1;
+		for (i = 0; i < hist.length; i++) { if (hist[i] > max) { max = hist[i]; } }
+		ctx.strokeStyle = '#4ea1ff';
+		ctx.beginPath();
+		for (i = 0; i < hist.length; i++) {
+			var x = hist.length > 1 ? Math.floor(w * i / (hist.length - 1)) : 0;
+			var y = h - Math.floor((h - 2) * hist[i] / max) - 1;
+			if (i === 0) { ctx.moveTo(x, y); } else { ctx.lineTo(x, y); }
+		}
+		ctx.stroke();
+		ctx.fillStyle = light ? '#666666' : '#8a8a8a';
+		ctx.fillText(fmtSpeed(max), 4, 12);
+	}
+
+	function refreshDetailChart(id) {
+		xhr('GET', API + 'tasks/' + encodeURIComponent(id), null, function (status, data) {
+			if (status !== 200 || !data || !data.ok) { return; }
+			var cv = $('speed-chart');
+			if (cv) { drawSpeedChart(cv, data.data.speed_history); }
+		}, { quiet: true });
+	}
+
 	function hideDetail() {
 		state.detailId = '';
+		if (state.detailTimer) {
+			window.clearInterval(state.detailTimer);
+			state.detailTimer = null;
+		}
 		$('detail').className = 'panel hidden';
 		render();
 	}
 
 	function applyTheme() {
-		document.body.className = 'theme-' + state.ui.theme + ' view-' + state.ui.view_mode;
+		var cls = 'theme-' + state.ui.theme + ' view-' + state.ui.view_mode;
+		var all = ['size', 'speed', 'eta', 'status', 'actions'];
+		var i;
+		for (i = 0; i < all.length; i++) {
+			if (state.ui.columns.indexOf(all[i]) < 0) { cls += ' hide-col-' + all[i]; }
+		}
+		document.body.className = cls;
 		$('toggle-view').innerHTML = '';
 		$('toggle-view').appendChild(document.createTextNode(state.ui.view_mode === 'detailed' ? '简单' : '详细'));
 	}
@@ -582,6 +653,33 @@
 			if (ev && ev.preventDefault) { ev.preventDefault(); }
 			submitTask(false);
 			return false;
+		};
+
+		$('dir-browse').onclick = function () {
+			xhr('GET', API + 'dirs?' + enc({ path: $('add-dir').value }), null, function (status, data) {
+				var sel = $('dir-list');
+				sel.innerHTML = '';
+				if (status !== 200 || !data || !data.ok) { return; }
+				if (data.data.parent) {
+					var up = document.createElement('option');
+					up.value = data.data.parent;
+					up.appendChild(document.createTextNode('..'));
+					sel.appendChild(up);
+				}
+				var list = data.data.dirs;
+				var j;
+				for (j = 0; j < list.length; j++) {
+					var o = document.createElement('option');
+					o.value = list[j].path;
+					o.appendChild(document.createTextNode(list[j].name));
+					sel.appendChild(o);
+				}
+				sel.className = '';
+			}, { label: '读取目录' });
+		};
+		$('dir-list').onchange = function () {
+			$('add-dir').value = this.value;
+			this.className = 'hidden';
 		};
 
 		$('refresh').onclick = function () { fetchTasks(false); };
@@ -755,6 +853,15 @@
 			var p = parseInt($('ui-poll').value, 10);
 			if (p >= 250) { state.ui.poll_ms = p; }
 			state.ui.confirm_delete = $('ui-confirm').checked;
+			state.token = $('ui-token').value;
+			saveToken(state.token);
+			var cols = [];
+			if ($('col-size').checked) { cols.push('size'); }
+			if ($('col-speed').checked) { cols.push('speed'); }
+			if ($('col-eta').checked) { cols.push('eta'); }
+			if ($('col-status').checked) { cols.push('status'); }
+			if ($('col-actions').checked) { cols.push('actions'); }
+			state.ui.columns = cols;
 			saveUi();
 			applyTheme();
 			setPoll();
@@ -823,9 +930,20 @@
 		$('ui-theme').value = state.ui.theme;
 		$('ui-poll').value = String(state.ui.poll_ms);
 		$('ui-confirm').checked = state.ui.confirm_delete;
+		$('ui-token').value = state.token;
+		$('col-size').checked = state.ui.columns.indexOf('size') >= 0;
+		$('col-speed').checked = state.ui.columns.indexOf('speed') >= 0;
+		$('col-eta').checked = state.ui.columns.indexOf('eta') >= 0;
+		$('col-status').checked = state.ui.columns.indexOf('status') >= 0;
+		$('col-actions').checked = state.ui.columns.indexOf('actions') >= 0;
 	}
 
 	function init() {
+		var tm = /[?&]token=([^&]+)/.exec(window.location.search);
+		if (tm) {
+			state.token = decodeURIComponent(tm[1]);
+			saveToken(state.token);
+		}
 		applyTheme();
 		fillUiForm();
 		markActiveFilter();

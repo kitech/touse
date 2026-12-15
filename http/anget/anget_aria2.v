@@ -55,6 +55,7 @@ pub mut:
 	error_message    string @[json: 'errorMessage']
 	dir              string
 	files            []AriaFile
+	connections      string
 }
 
 pub struct AriaTaskResp {
@@ -235,7 +236,7 @@ pub fn (c &Aria2Client) add_uri(urls []string, options map[string]string) !strin
 }
 
 fn (c &Aria2Client) keys() string {
-	return '["gid","status","totalLength","completedLength","downloadSpeed","errorCode","errorMessage","dir","files"]'
+	return '["gid","status","totalLength","completedLength","downloadSpeed","errorCode","errorMessage","dir","files","connections"]'
 }
 
 pub fn (c &Aria2Client) tell_status(gid string) !AriaTask {
@@ -333,6 +334,21 @@ pub fn (c &Aria2Client) sync(mgr &TaskManager) {
 	for at in all {
 		id := mgr.find_by_gid(at.gid) or { continue }
 		mgr.update_from_backend(id, at.completed_length.i64(), at.total_length.i64(), at.download_speed.i64())
+		mgr.set_connections(id, at.connections.int())
+		if at.files.len > 0 {
+			mut files := []TaskFile{}
+			for i, af in at.files {
+				files << TaskFile{
+					index:    i + 1
+					path:     af.path
+					total:    af.length.i64()
+					done:     af.completed_length.i64()
+					selected: af.selected == 'true'
+					complete: af.length != '' && af.completed_length == af.length
+				}
+			}
+			mgr.set_files(id, files)
+		}
 		t := mgr.get(id) or { continue }
 		match at.status {
 			'active' {
@@ -403,6 +419,7 @@ pub fn aria2_run(mgr &TaskManager, client &Aria2Client, id string, opts Download
 		return
 	}
 	mgr.set_gid(id, gid)
+	mgr.set_resumable(id, true)
 	mgr.append_log(id, 'aria2: submitted gid=${gid}')
 	mgr.mark_running(id)
 }

@@ -49,6 +49,12 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	if os.exists(part) {
 		offset = os.file_size(part)
 	}
+	mgr.set_files(id, [TaskFile{
+		index: 1
+		path: os.join_path(t.dir, t.out)
+		total: t.total
+		done: offset
+	}])
 	mgr.append_log(id, 'libcurl: start ${url} offset=${offset}')
 	mut c := curlv.new()
 	c.url(url)
@@ -118,6 +124,15 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		mgr.mark_error(id, 'rename failed: ${err.msg()}')
 		return
 	}
+	size := os.file_size(final)
+	mgr.set_files(id, [TaskFile{
+		index: 1
+		path: final
+		total: size
+		done: size
+		complete: true
+	}])
+	mgr.set_resumable(id, header_value(c.response_headers(), 'accept-ranges').to_lower().contains('bytes'))
 	mgr.append_log(id, 'libcurl: complete ${final}')
 	mgr.mark_complete(id)
 }

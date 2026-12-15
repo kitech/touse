@@ -1,5 +1,6 @@
 module anget
 
+import net
 import net.urllib
 import os
 import touse.http
@@ -168,6 +169,66 @@ pub mut:
 	rev  u64
 }
 
+pub struct SimpleIdsEnvelope {
+pub mut:
+	ok   bool = true
+	data []string
+	rev  u64
+}
+
+pub struct TaskFilesEnvelope {
+pub mut:
+	ok   bool = true
+	data []TaskFile
+	rev  u64
+}
+
+pub struct BackendCapability {
+pub mut:
+	id               string
+	available        bool
+	resume           bool
+	pause            bool
+	rate_limit       bool
+	multi_connection bool
+}
+
+pub struct CapabilitiesData {
+pub mut:
+	api_version         string = 'v1'
+	max_tasks           int
+	max_urls            int
+	block_private_hosts bool
+	backends            []BackendCapability
+}
+
+pub struct CapabilitiesEnvelope {
+pub mut:
+	ok   bool = true
+	data CapabilitiesData
+	rev  u64
+}
+
+pub struct DirEntry {
+pub mut:
+	name string
+	path string
+}
+
+pub struct DirsData {
+pub mut:
+	path   string
+	parent string
+	dirs   []DirEntry
+}
+
+pub struct DirsEnvelope {
+pub mut:
+	ok   bool = true
+	data DirsData
+	rev  u64
+}
+
 // AddTaskRequest is the JSON body accepted by POST /tasks.
 pub struct AddTaskRequest {
 pub mut:
@@ -215,8 +276,12 @@ fn (a &App) check_auth(req &http.Request, p &Params) bool {
 
 fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) ! {
 	method := req.method
-	params := parse_params(req)!
 	rev := a.manager.current_rev()
+	if req.body.len > 1024 * 1024 {
+		api_error(mut res, 413, 'payload_too_large', 'request body exceeds 1 MB', rev)
+		return
+	}
+	params := parse_params(req)!
 	if !a.check_auth(req, params) {
 		api_error(mut res, 401, 'unauthorized', 'invalid or missing token', rev)
 		return
@@ -282,6 +347,66 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				})
 				return
 			}
+			'capabilities' {
+				conf := a.config.get()
+				res.json(CapabilitiesEnvelope{
+					data: CapabilitiesData{
+						max_tasks:           conf.max_tasks
+						max_urls:            conf.max_urls
+						block_private_hosts: conf.block_private_hosts
+						backends:            [
+							BackendCapability{
+								id:               'libcurl'
+								available:        true
+								resume:           true
+								pause:            true
+								rate_limit:       true
+								multi_connection: false
+							},
+							BackendCapability{
+								id:               'aria2'
+								available:        a.aria2.started
+								resume:           true
+								pause:            true
+								rate_limit:       true
+								multi_connection: true
+							},
+						]
+					}
+					rev: rev
+				})
+				return
+			}
+			'dirs' {
+				conf := a.config.get()
+				target := resolve_download_dir(conf.download_dir, params.first('path')) or {
+					api_error(mut res, 400, 'bad_request', err.msg(), rev)
+					return
+				}
+				os.mkdir_all(target) or {}
+				mut dirs := []DirEntry{}
+				for name in os.ls(target) or { []string{} } {
+					full := os.join_path(target, name)
+					if os.is_dir(full) && !os.is_link(full) {
+						dirs << DirEntry{
+							name: name
+							path: full
+						}
+					}
+				}
+				dirs.sort(a.name < b.name)
+				base := normalize_path(expand_home(conf.download_dir))
+				parent := if target != base { os.dir(target) } else { '' }
+				res.json(DirsEnvelope{
+					data: DirsData{
+						path:   target
+						parent: parent
+						dirs:   dirs
+					}
+					rev:  rev
+				})
+				return
+			}
 			'tasks' {
 				f := TaskFilter{
 					status:          params.first('status')
@@ -327,7 +452,8 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 		patch := map[string][]string{}
 		for key in ['backend', 'download_dir', 'max_concurrent', 'global_max_speed',
 			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default',
-			'aria2_path', 'split', 'max_connection_per_server', 'min_split_size'] {
+			'aria2_path', 'split', 'max_connection_per_server', 'min_split_size',
+			'block_private_hosts', 'max_tasks', 'max_urls'] {
 			vals := params.all(key)
 			if vals.len > 0 {
 				patch[key] = vals
@@ -370,7 +496,21 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 
 	if method == 'POST' && sub == 'tasks/bulk' {
 		action := params.first('action')
-		ids := params.first('ids').split(',').map(it.trim_space()).filter(it != '')
+		mut ids := params.first('ids').split(',').map(it.trim_space()).filter(it != '')
+		if params.first('select_all') in ['1', 'true'] {
+			ids = a.manager.ids_matching(TaskFilter{
+				status:  params.first('status')
+				q:       params.first('q')
+				backend: params.first('backend')
+			})
+		}
+		if params.first('dry_run') in ['1', 'true'] {
+			res.json(SimpleIdsEnvelope{
+				data: ids
+				rev:  a.manager.current_rev()
+			})
+			return
+		}
 		result := a.bulk(action, ids)
 		a.scheduler.kick()
 		res.json(BulkEnvelope{
@@ -448,6 +588,17 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				}
 				'file' {
 					a.send_task_file(id, mut req, mut res)
+					return
+				}
+				'files' {
+					t := a.manager.get(id) or {
+						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
+						return
+					}
+					res.json(TaskFilesEnvelope{
+						data: t.files
+						rev:  rev
+					})
 					return
 				}
 				else {}
@@ -628,6 +779,29 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
 		return
 	}
+	conf := a.config.get()
+	if valid.len > conf.max_urls {
+		api_error(mut res, 400, 'bad_request', 'too many urls (max ${conf.max_urls})', a.manager.current_rev())
+		return
+	}
+	for u in valid {
+		if u.len > 8192 {
+			api_error(mut res, 400, 'bad_request', 'url too long (max 8192)', a.manager.current_rev())
+			return
+		}
+	}
+	if a.manager.active_count() >= conf.max_tasks {
+		api_error(mut res, 429, 'too_many_tasks', 'task limit reached (${conf.max_tasks})', a.manager.current_rev())
+		return
+	}
+	if conf.block_private_hosts {
+		for u in valid {
+			check_public_url(u) or {
+				api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
+				return
+			}
+		}
+	}
 	if !force {
 		for u in valid {
 			if dup := a.manager.find_by_url(u) {
@@ -636,7 +810,6 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 			}
 		}
 	}
-	conf := a.config.get()
 	dir := resolve_download_dir(conf.download_dir, dir_req) or {
 		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
 		return
@@ -754,7 +927,7 @@ fn (a &App) send_task_file(id string, mut req http.Request, mut res http.Respons
 		return
 	}
 	res.header('Accept-Ranges', 'bytes')
-	res.header('Content-Disposition', 'attachment; filename="${t.out}"')
+	res.header('Content-Disposition', content_disposition(t.out))
 	res.header('Content-Type', 'application/octet-stream')
 	res.file_path = path
 	res.file_size = size
@@ -764,4 +937,67 @@ fn (a &App) send_task_file(id string, mut req http.Request, mut res http.Respons
 		res.set_status(206)
 		res.header('Content-Range', 'bytes ${start}-${end}/${size}')
 	}
+}
+
+// content_disposition builds a safe header with an ASCII fallback and an
+// RFC 5987 UTF-8 name.
+fn content_disposition(name string) string {
+	mut clean := name.replace('\r', '').replace('\n', '').replace('"', '\'').replace('\\', '_')
+	if clean == '' {
+		clean = 'download'
+	}
+	mut ascii := ''
+	for i in 0 .. clean.len {
+		ch := clean[i]
+		if ch >= 32 && ch < 128 {
+			ascii += clean[i..i + 1]
+		} else {
+			ascii += '_'
+		}
+	}
+	if ascii == '' {
+		ascii = 'download'
+	}
+	return 'attachment; filename="${ascii}"; filename*=UTF-8\'\'${urllib.query_escape(clean)}'
+}
+
+// check_public_url rejects loopback/private hosts when configured.
+fn check_public_url(u string) ! {
+	parsed := urllib.parse(u) or { return error('invalid url: ${u}') }
+	mut host := parsed.host.to_lower()
+	if host.starts_with('[') {
+		host = host.all_before(']').trim_left('[')
+	} else {
+		host = host.all_before(':')
+	}
+	if host == '' {
+		return error('invalid url host: ${u}')
+	}
+	if is_private_ip(host) {
+		return error('private host is not allowed: ${host}')
+	}
+	for family in [net.AddrFamily.ip, net.AddrFamily.ip6] {
+		addrs := net.resolve_addrs(host, family, .tcp) or { []net.Addr{} }
+		for ad in addrs {
+			if is_private_ip(ad.str()) {
+				return error('private host is not allowed: ${host}')
+			}
+		}
+	}
+}
+
+fn is_private_ip(ip string) bool {
+	h := ip.trim('[]').to_lower()
+	if h == '::1' || h == '::' || h.starts_with('fe80:') || h.starts_with('fc') || h.starts_with('fd') {
+		return true
+	}
+	parts := h.split('.')
+	if parts.len == 4 {
+		a := parts[0].int()
+		b := parts[1].int()
+		if a == 127 || a == 10 || a == 0 || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) {
+			return true
+		}
+	}
+	return false
 }

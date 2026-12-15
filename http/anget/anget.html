@@ -22,6 +22,8 @@
       <input type="text" id="add-url" name="url" size="48">
       <label for="add-dir">保存到</label>
       <input type="text" id="add-dir" name="dir" size="20">
+      <button type="button" id="dir-browse">浏览</button>
+      <select id="dir-list" class="hidden"></select>
       <label for="add-out">文件名</label>
       <input type="text" id="add-out" name="out" size="16">
       <button type="submit" id="add-submit">添加任务</button>
@@ -65,6 +67,14 @@
         <input type="text" id="ui-poll" size="8"></div>
       <div class="field-row"><label for="ui-confirm">删除前确认</label>
         <input type="checkbox" id="ui-confirm"></div>
+      <div class="field-row"><label for="ui-token">API token</label>
+        <input type="text" id="ui-token" size="30"> <span class="hint">ANGET_TOKEN</span></div>
+      <div class="field-row"><label>显示列</label>
+        <input type="checkbox" id="col-size"> 大小
+        <input type="checkbox" id="col-speed"> 速度
+        <input type="checkbox" id="col-eta"> 剩余
+        <input type="checkbox" id="col-status"> 状态
+        <input type="checkbox" id="col-actions"> 操作</div>
       <div class="field-row"><button type="button" id="ui-save">保存页面设置</button>
         <button type="button" id="ui-reset">恢复默认</button></div>
     </div>
@@ -104,9 +114,9 @@
         <th class="sortable" data-sort="name">文件名 / URL</th>
         <th class="sortable num col-size" data-sort="size">大小</th>
         <th class="sortable" data-sort="progress">进度</th>
-        <th class="sortable num" data-sort="speed">速度</th>
+        <th class="sortable num col-speed" data-sort="speed">速度</th>
         <th class="sortable num col-eta" data-sort="eta">剩余</th>
-        <th class="sortable" data-sort="status">状态</th>
+        <th class="sortable col-status" data-sort="status">状态</th>
         <th class="col-actions">操作</th>
       </tr>
     </thead>
