@@ -59,6 +59,7 @@ pub fn mset_tran_full(tolang string, fromlang string, texts ... string) ![]strin
 			println(err)
 		}
 		omitor(err)
+		Response{}
 	}
 	if decerr {
 		rr := jsonx.decode[[]Response](rsp.data) !
@@ -78,7 +79,10 @@ pub fn mset_tran_full(tolang string, fromlang string, texts ... string) ![]strin
 pub fn mset_get_key(renew bool) !string {
 	keyfile := os.join_path(os.temp_dir(), 'mset_apikey.txt')
 
-	key := os.read_file(keyfile) or { omitor(err) }
+	key := os.read_file(keyfile) or {
+		omitor(err)
+		''
+	}
 	if key == '' || renew {
 		co := curlv.new().url(mset_auth_url).verbose(false).useragent('msie 6')
 		rsp := co.get() !

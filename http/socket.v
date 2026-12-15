@@ -133,7 +133,7 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 			eprintln('http: setsockopt(SO_NOSIGPIPE) failed (${net.error_code()})')
 		}
 	}
-	if C.bind(fd, addr, addr.len()) != 0 {
+	if C.bind(fd, voidptr(addr), addr.len()) != 0 {
 		code := net.error_code()
 		close_socket(fd)
 		return error('http: bind() failed (${code})')
@@ -192,7 +192,7 @@ fn set_send_timeout(fd int, ms int) {
 fn accept_socket(fd int) int {
 	mut addr := net.Addr{}
 	mut addrlen := u32(sizeof(net.Addr))
-	return C.accept(fd, &addr, &addrlen)
+	return C.accept(fd, voidptr(&addr), &addrlen)
 }
 
 fn peer_string(fd int) string {

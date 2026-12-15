@@ -3,7 +3,11 @@ module mpvut
 import dl
 import log
 import net.unix
+$if $d('vc503', false) {
+import json2
+} $else {
 import x.json2
+}
 
 pub interface Sender {
     send(cmd string, args...Anyer) !RpcResultDataType
@@ -38,7 +42,10 @@ pub fn new(opts Options) &Cmder{
 }
 
 pub fn (o &Cmder) command(cmd string, args...Anyer) RpcResultDataType {
-    return o.sder.send(cmd, ...args) or {println("$cmd: $err :${@FILE_LINE}")}
+    return o.sder.send(cmd, ...args) or {
+        println("$cmd: $err :${@FILE_LINE}")
+        return ''
+    }
 }
 
 pub struct UnixSocketSender {
@@ -131,12 +138,12 @@ pub fn parse_json_result_oneline(resjcc string) !RpcResultDataType {
     // oh always error indeed
     rvo := json2.decode[RpcResult](resjcc) or {
         log.debug("$err :${@FILE_LINE}") // dont want
-        omitor(err)
+        return err
     }
     log.debug(rvo.str().compact()+" :${@FILE_LINE}")
     
     // parse result with json2 raw decode
-    jsobj := json2.raw_decode(resjcc) or {panic(err)}
+    jsobj := json2.decode[json2.Any](resjcc) or { return err }
     datax := jsobj.as_map()["data"]
     reqidx := jsobj.as_map()["request_id"]
     errorx := jsobj.as_map()["error"]

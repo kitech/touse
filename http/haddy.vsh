@@ -78,7 +78,7 @@ fn yco_serve_conn(cptr voidptr) {
 }
 
 fn main() {
-	opts := parse_args(os.args[1..]) or { fail(err.msg()) }
+	opts := parse_args(os.args[1..]) or { fail(err.msg()); CliOptions{} }
 
 	if opts.fpcheck {
 		run_fp_check(opts) or { fail(err.msg()) }
@@ -95,7 +95,7 @@ fn main() {
 	}
 
 	mut cfg := if config_path != '' {
-		haddy.load_config(config_path) or { fail('${config_path}: ${err}') }
+		haddy.load_config(config_path) or { fail('${config_path}: ${err}'); haddy.Config{} }
 	} else {
 		default_config(opts.listen, opts.token, opts.root, opts.fm)
 	}
@@ -120,7 +120,7 @@ fn main() {
 		adir := if opts.anget_dir != '' { opts.anget_dir } else { os.join_path(os.home_dir(), 'anget') }
 		app := anget.new(anget.Options{
 			dir: adir
-		}) or { fail('anget: ${err.msg()}') }
+		}) or { fail('anget: ${err.msg()}'); &anget.App{} }
 		launcher.anget_handler = anget.handler(app)
 		// 等 HTTP 服务器监听后再恢复上次的等待任务。
 		spawn anget_start_later(app)
@@ -381,9 +381,10 @@ fn default_config(listen string, token string, root string, fm string) haddy.Con
 	return cfg
 }
 
-fn fail(msg string) {
+fn fail(msg string) int {
 	eprintln('haddy: ${msg}')
 	exit(1)
+	return -1
 }
 
 // anget_start_later resumes persisted tasks once the HTTP server is up.

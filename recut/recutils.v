@@ -295,7 +295,9 @@ pub fn Field.name_normalise(s string) string {
     return uv.cptr.tosfree()
 }
 pub fn (fld Field) name() string {
-    return rec_field_name(fld.vptr()).cptr.tosdup()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := rec_field_name(fld.vptr())
+    return uv.cptr.tosdup()
 }
 pub fn (fld Field) value() string {
     uv := rec_field_value(fld.vptr())
@@ -313,13 +315,17 @@ pub fn (rec Record) set_source(src string) {
     rec_record_set_source(rec.vptr(), src.str.cptr())
 }
 pub fn (rec Record) source() string {
-    return rec_record_source(rec.vptr()).cptr.tosdup()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := rec_record_source(rec.vptr())
+    return uv.cptr.tosdup()
 }
 pub fn (rec Record) num_fields() usize {
     return rec_record_num_fields(rec.vptr()).usize
 }
 pub fn (rec Record) location_str() string {
-    return rec_record_location_str(rec.vptr()).cptr.tosdup()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := rec_record_location_str(rec.vptr())
+    return uv.cptr.tosdup()
 }
 pub fn (rec Record) set_location(location usize)  {
     rec_record_location_str(rec.vptr(), location)
@@ -346,7 +352,9 @@ pub fn (rec Record) remove_field_by_name(field_name string, n usize) {
 
 pub fn (set Rset) destroy() { rec_rset_destroy(set.vptr()) }
 pub fn (set Rset) type() string { 
-    return rec_rset_type(set.vptr()).cptr.tosfree()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := rec_rset_type(set.vptr())
+    return uv.cptr.tosfree()
 }
 pub fn (set Rset) num_records() usize {
     return rec_rset_num_records(set.vptr()).usize
@@ -392,6 +400,7 @@ pub fn (buf &Buf) put[T](v T) !{
 }
 
 /*************** DB/parser/writer ******************************/
+// unused: relies on undeclared C function rec_db_new(); callers construct a zero DB instead.
 pub fn DB.new() DB {
     return rec_db_new().db
 }

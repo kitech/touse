@@ -149,8 +149,12 @@ pub fn (node &Node) type() NodeType {
 pub fn (node &Node) tag() string { return node.name() }
 
 pub fn (node &Node) name() string {
-    return roxml_get_name(node, vnil, 0).cptr.tosfree()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := roxml_get_name(node, vnil, 0)
+    return uv.cptr.tosfree()
 }
 pub fn (node &Node) content() string {
-    return roxml_get_content(node, vnil, 0, vnil).cptr.tosfree()
+    // split call().cptr.conv(): the chained lowering drops the call's arguments
+    uv := roxml_get_content(node, vnil, 0, vnil)
+    return uv.cptr.tosfree()
 }

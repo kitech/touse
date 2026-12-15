@@ -17,10 +17,10 @@ pub mut:
 pub struct App {
 pub mut:
 	dir       string
-	manager   &TaskManager
-	scheduler &Scheduler
-	config    &ConfigStore
-	aria2     &Aria2Client
+	manager   &TaskManager  = vnil
+	scheduler &Scheduler  = vnil
+	config    &ConfigStore = vnil
+	aria2     &Aria2Client  = vnil
 mut:
 	log_mu &sync.Mutex = unsafe { nil }
 	logs   []string

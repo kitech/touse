@@ -241,13 +241,15 @@ pub fn (r &HttpMsg) status() int {
 }
 
 pub fn url_decode(s string) string {
-    buf := [s.len*2]i8{}
-    len := C.mg_url_decode(s.str, s.len, &buf[0], s.len*2, 0)
+    blen := s.len*2
+    buf := [blen]i8{}
+    len := C.mg_url_decode(s.str, s.len, &buf[0], blen, 0)
     return charptr(&buf[0]).tosdup(len)
 }
 pub fn url_encode(s string) string {
-    buf := [s.len*5]i8{}
-    len := C.mg_url_encode(s.str, s.len, &buf[0], s.len*5)
+    blen := s.len*5
+    buf := [blen]i8{}
+    len := C.mg_url_encode(s.str, s.len, &buf[0], blen)
     return charptr(&buf[0]).tosdup(len.int())
 }
 
