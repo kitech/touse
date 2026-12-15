@@ -33,6 +33,10 @@
       <div class="field-row">
         <label for="add-out">文件名</label>
         <input type="text" id="add-out" name="out" size="20" placeholder="留空=从 URL 推断" title="留空则根据 URL 自动生成文件名">
+        <label for="add-speed">限速</label>
+        <input type="text" id="add-speed" size="8" placeholder="留空=不限" title="如 500K、2M">
+        <label for="add-tries">重试</label>
+        <input type="text" id="add-tries" size="4" placeholder="默认" title="留空使用全局重试次数">
         <button type="submit" id="add-submit">添加任务</button>
       </div>
     </form>
@@ -63,6 +67,13 @@
           <input type="text" id="cfg-conns" name="max_connection_per_server" size="5"></div>
         <div class="field-row"><label for="cfg-minsplit">最小分片</label>
           <input type="text" id="cfg-minsplit" name="min_split_size" size="8"> <span class="hint">如 1M、20M</span></div>
+        <div class="field-row"><label for="cfg-discard">失败删分片</label>
+          <input type="checkbox" id="cfg-discard" name="discard_partial"> <span class="hint">取消则保留 .part 以便续传</span></div>
+        <div class="field-row"><label for="cfg-autoretry">自动重试</label>
+          <input type="checkbox" id="cfg-autoretry"> <span class="hint">失败后自动重新排队</span></div>
+        <div class="field-row"><label for="cfg-retrymax">重试次数/间隔</label>
+          <input type="text" id="cfg-retrymax" size="4"> 次
+          <input type="text" id="cfg-retrywait" size="4"> 秒</div>
         <div class="field-row"><button type="submit">保存服务器设置</button></div>
       </form>
       <div id="config-msg" class="msg hidden"></div>

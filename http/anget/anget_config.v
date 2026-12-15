@@ -23,6 +23,10 @@ pub mut:
 	block_private_hosts bool
 	max_tasks        int = 1000
 	max_urls         int = 16
+	discard_partial  bool
+	auto_retry       bool
+	retry_max        int = 3
+	retry_wait       int = 5
 }
 
 // ConfigPatchResult reports what a config update changed.
@@ -104,6 +108,14 @@ pub fn (c &ConfigStore) load() ! {
 	if cfg.max_urls > 0 {
 		next.max_urls = cfg.max_urls
 	}
+	next.discard_partial = cfg.discard_partial
+	next.auto_retry = cfg.auto_retry
+	if cfg.retry_max > 0 {
+		next.retry_max = cfg.retry_max
+	}
+	if cfg.retry_wait > 0 {
+		next.retry_wait = cfg.retry_wait
+	}
 	if next.max_concurrent < 1 {
 		next.max_concurrent = 1
 	}
@@ -119,7 +131,11 @@ pub fn (c &ConfigStore) save() ! {
 	text := json.encode(c.cfg)
 	c.mu.unlock()
 	tmp := c.path + '.tmp'
-	os.write_file(tmp, text)!
+	mut f := os.create(tmp)!
+	f.write_string(text)!
+	f.flush()
+	C.fsync(f.fd)
+	f.close()
 	os.mv(tmp, c.path)!
 }
 
@@ -222,6 +238,28 @@ pub fn (c &ConfigStore) update(patch map[string][]string) ConfigPatchResult {
 				n := value.int()
 				if n >= 1 {
 					next.max_urls = n
+					result.applied << key
+				}
+			}
+			'discard_partial' {
+				next.discard_partial = value in ['1', 'true', 'yes', 'on']
+				result.applied << key
+			}
+			'auto_retry' {
+				next.auto_retry = value in ['1', 'true', 'yes', 'on']
+				result.applied << key
+			}
+			'retry_max' {
+				n := value.int()
+				if n >= 1 {
+					next.retry_max = n
+					result.applied << key
+				}
+			}
+			'retry_wait' {
+				n := value.int()
+				if n >= 0 {
+					next.retry_wait = n
 					result.applied << key
 				}
 			}

@@ -14,6 +14,7 @@ mut:
 	query    urllib.Values
 	form     urllib.Values
 	has_form bool
+	jobj     &json.JSON = unsafe { nil }
 }
 
 fn parse_params(req &http.Request) !Params {
@@ -34,7 +35,27 @@ fn (p &Params) all(key string) []string {
 	if p.has_form {
 		out << p.form.get_all(key)
 	}
+	if p.jobj != unsafe { nil } {
+		v := p.jobj.key(key)
+		if !v.isNull() {
+			raw := v.json_str()
+			if raw.starts_with('"') {
+				out << (json.decode[string](raw) or { raw.trim('"') })
+			} else {
+				out << raw
+			}
+		}
+	}
 	return out
+}
+
+// merge_json_params adds a flat JSON body on top of query/form values.
+fn merge_json_params(mut p Params, req &http.Request) ! {
+	ct := req.header('content-type') or { '' }
+	if !ct.to_lower().contains('application/json') || req.body.len == 0 {
+		return
+	}
+	p.jobj = json.parse(req.body_text()) or { return error('invalid json: ${err}') }
 }
 
 fn (p &Params) first(key string) string {
@@ -271,7 +292,18 @@ fn (a &App) check_auth(req &http.Request, p &Params) bool {
 	if given == '' {
 		given = p.first('token')
 	}
-	return given == token
+	return constant_time_eq(given, token)
+}
+
+fn constant_time_eq(a string, b string) bool {
+	if a.len != b.len {
+		return false
+	}
+	mut diff := 0
+	for i in 0 .. a.len {
+		diff |= int(a[i]) ^ int(b[i])
+	}
+	return diff == 0
 }
 
 fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) {
@@ -287,6 +319,10 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	}
 	if !a.check_auth(req, params) {
 		api_error(mut res, 401, 'unauthorized', 'invalid or missing token', rev)
+		return
+	}
+	if !same_origin(req) {
+		api_error(mut res, 403, 'forbidden', 'cross-origin write rejected', rev)
 		return
 	}
 
@@ -454,25 +490,38 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	}
 
 	if (method == 'POST' || method == 'PATCH') && (sub == 'config' || sub == 'config/update') {
+		mut jp := params
+		merge_json_params(mut jp, req) or {
+			api_error(mut res, 400, 'bad_request', err.msg(), rev)
+			return
+		}
 		patch := map[string][]string{}
 		for key in ['backend', 'download_dir', 'max_concurrent', 'global_max_speed',
 			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default',
 			'aria2_path', 'split', 'max_connection_per_server', 'min_split_size',
-			'block_private_hosts', 'max_tasks', 'max_urls'] {
-			vals := params.all(key)
+			'block_private_hosts', 'max_tasks', 'max_urls', 'discard_partial',
+			'auto_retry', 'retry_max', 'retry_wait'] {
+			vals := jp.all(key)
 			if vals.len > 0 {
 				patch[key] = vals
 			}
 		}
 		result := a.config.update(patch)
 		conf := result.config
+		a.manager.set_max_tasks(conf.max_tasks)
 		a.scheduler.set_max(conf.max_concurrent)
+		a.limiter.set_limit(conf.global_max_speed)
 		a.scheduler.set_options(DownloadOptions{
 			backend:         conf.backend
 			user_agent:      conf.user_agent
 			proxy:           conf.proxy
 			connect_timeout: conf.connect_timeout
 			max_speed:       conf.global_max_speed
+			limiter:         a.limiter
+			discard_partial: conf.discard_partial
+			auto_retry:      conf.auto_retry
+			retry_max:       conf.retry_max
+			retry_wait:      conf.retry_wait
 		})
 		if conf.backend == 'aria2' {
 			a.ensure_aria2()
@@ -554,12 +603,12 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				return
 			}
 			if method == 'PATCH' || method == 'POST' {
-				max_speed := params.first('max_speed')
-				t := a.manager.update(id, UpdateTaskOptions{
-					max_speed: if max_speed != '' { parse_size(max_speed) } else { -1 }
-					priority:  if params.first('priority') != '' { params.first('priority').int() } else { -999999 }
-					out:       params.first('out')
-				}) or {
+				mut jp := params
+				merge_json_params(mut jp, req) or {
+					api_error(mut res, 400, 'bad_request', err.msg(), rev)
+					return
+				}
+				t := a.apply_task_update(id, jp) or {
 					api_error(mut res, 404, 'not_found', err.msg(), rev)
 					return
 				}
@@ -719,12 +768,12 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					return
 				}
 				'update' {
-					max_speed := params.first('max_speed')
-					t := a.manager.update(id, UpdateTaskOptions{
-						max_speed: if max_speed != '' { parse_size(max_speed) } else { -1 }
-						priority:  if params.first('priority') != '' { params.first('priority').int() } else { -999999 }
-						out:       params.first('out')
-					}) or {
+					mut jp := params
+					merge_json_params(mut jp, req) or {
+						api_error(mut res, 400, 'bad_request', err.msg(), rev)
+						return
+					}
+					t := a.apply_task_update(id, jp) or {
 						api_error(mut res, 404, 'not_found', err.msg(), rev)
 						return
 					}
@@ -838,7 +887,11 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		max_tries: max_tries
 		pause:     pause
 	}) or {
-		api_error(mut res, 500, 'internal', err.msg(), a.manager.current_rev())
+		if err.msg().contains('task limit') {
+			api_error(mut res, 429, 'too_many_tasks', err.msg(), a.manager.current_rev())
+		} else {
+			api_error(mut res, 500, 'internal', err.msg(), a.manager.current_rev())
+		}
 		return
 	}
 	a.scheduler.kick()
@@ -967,7 +1020,34 @@ fn content_disposition(name string) string {
 	if ascii == '' {
 		ascii = 'download'
 	}
-	return 'attachment; filename="${ascii}"; filename*=UTF-8\'\'${urllib.query_escape(clean)}'
+	return 'attachment; filename="${ascii}"; filename*=UTF-8\'\'${rfc5987_encode(clean)}'
+}
+
+// rfc5987_encode percent-encodes everything outside attr-char (RFC 5987).
+fn rfc5987_encode(s string) string {
+	hex := '0123456789ABCDEF'
+	mut out := ''
+	for i in 0 .. s.len {
+		ch := s[i]
+		if is_attr_char(ch) {
+			out += s[i..i + 1]
+		} else {
+			hi := int(ch >> 4) & 0xf
+			lo := int(ch) & 0xf
+			out += '%' + hex[hi..hi + 1] + hex[lo..lo + 1]
+		}
+	}
+	return out
+}
+
+fn is_attr_char(ch u8) bool {
+	if (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) {
+		return true
+	}
+	match ch {
+		33, 35, 36, 38, 43, 45, 46, 94, 95, 96, 124, 126 { return true }
+		else { return false }
+	}
 }
 
 // check_public_url rejects loopback/private hosts when configured.
@@ -997,11 +1077,20 @@ fn check_public_url(u string) ! {
 
 fn is_private_ip(ip string) bool {
 	h := ip.trim('[]').to_lower()
-	if h == '::1' || h == '::' || h.starts_with('fe80:') || h.starts_with('fc') || h.starts_with('fd') {
-		return true
+	if h.contains(':') {
+		if h == '::1' || h == '::' || h.starts_with('fe80:') || h.starts_with('fc') || h.starts_with('fd') {
+			return true
+		}
+		if h.starts_with('::ffff:') {
+			return is_private_ip(h.all_after('::ffff:'))
+		}
+		return false
 	}
 	parts := h.split('.')
 	if parts.len == 4 {
+		if !parts.all(is_digits(it)) {
+			return false
+		}
 		a := parts[0].int()
 		b := parts[1].int()
 		if a == 127 || a == 10 || a == 0 || (a == 169 && b == 254) || (a == 172 && b >= 16 && b <= 31) || (a == 192 && b == 168) {
@@ -1009,4 +1098,57 @@ fn is_private_ip(ip string) bool {
 		}
 	}
 	return false
+}
+
+fn is_digits(s string) bool {
+	if s == '' {
+		return false
+	}
+	for ch in s {
+		if ch < 48 || ch > 57 {
+			return false
+		}
+	}
+	return true
+}
+
+// same_origin rejects browser cross-site writes. Non-browser clients
+// (curl, aria2) send neither Origin nor Referer and are allowed.
+fn same_origin(req &http.Request) bool {
+	if req.method !in ['POST', 'PATCH', 'PUT', 'DELETE'] {
+		return true
+	}
+	host := req.header('host') or { '' }
+	if origin := req.header('origin') {
+		if origin == '' || origin == 'null' {
+			return false
+		}
+		u := urllib.parse(origin) or { return false }
+		return u.host == host
+	}
+	if referer := req.header('referer') {
+		u := urllib.parse(referer) or { return false }
+		return u.host == host
+	}
+	return true
+}
+
+// apply_task_update edits a task and forwards the speed limit to aria2.
+fn (a &App) apply_task_update(id string, p Params) !Task {
+	max_speed := p.first('max_speed')
+	priority := p.first('priority')
+	if max_speed != '' {
+		if t := a.manager.get(id) {
+			if t.backend == 'aria2' && t.gid != '' && a.aria2.started {
+				a.aria2.change_option(t.gid, {
+					'max-download-limit': parse_size(max_speed).str()
+				}) or {}
+			}
+		}
+	}
+	return a.manager.update(id, UpdateTaskOptions{
+		max_speed: if max_speed != '' { parse_size(max_speed) } else { -1 }
+		priority:  if priority != '' { priority.int() } else { -999999 }
+		out:       p.first('out')
+	})
 }

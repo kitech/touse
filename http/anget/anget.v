@@ -4,6 +4,7 @@ import os
 import sync
 import time
 import touse.http
+import vcp.curlv
 
 // Options are the startup parameters passed by haddy.
 pub struct Options {
@@ -21,7 +22,9 @@ pub mut:
 	scheduler &Scheduler  = vnil
 	config    &ConfigStore = vnil
 	aria2     &Aria2Client  = vnil
+	limiter   &BandwidthLimiter = vnil
 mut:
+	aria_mu &sync.Mutex = unsafe { nil }
 	log_mu &sync.Mutex = unsafe { nil }
 	logs   []string
 }
@@ -29,6 +32,8 @@ mut:
 // new creates the data directory, loads config and tasks, and starts the
 // scheduler for tasks left waiting by a previous run.
 pub fn new(opts Options) !&App {
+	// curl_global_init 必须在任何线程使用 libcurl 之前、主线程里执行一次。
+	curlv.global_init()
 	mut dir := opts.dir
 	if dir == '' {
 		dir = os.join_path(os.home_dir(), 'anget')
@@ -47,19 +52,32 @@ pub fn new(opts Options) !&App {
 		})
 		conf = cfg.get()
 	}
+	if !conf.download_dir.starts_with('/') {
+		cfg.update({
+			'download_dir': [os.join_path(dir, expand_home(conf.download_dir))]
+		})
+		conf = cfg.get()
+	}
 	os.mkdir_all(expand_home(conf.download_dir))!
 
 	mgr := new_task_manager(dir)
 	mgr.load() or { eprintln('anget: load tasks: ${err}') }
+	mgr.set_max_tasks(conf.max_tasks)
 	mgr.start_autosave()
 
 	backend := if opts.backend != '' { opts.backend } else { conf.backend }
+	limiter := new_bandwidth_limiter(conf.global_max_speed)
 	dl := DownloadOptions{
 		backend:         backend
 		user_agent:      conf.user_agent
 		proxy:           conf.proxy
 		connect_timeout: conf.connect_timeout
 		max_speed:       conf.global_max_speed
+		limiter:         limiter
+		discard_partial: conf.discard_partial
+		auto_retry:      conf.auto_retry
+		retry_max:       conf.retry_max
+		retry_wait:      conf.retry_wait
 	}
 	maxc := if opts.max_concurrent > 0 { opts.max_concurrent } else { conf.max_concurrent }
 	sched := new_scheduler(mgr, dl, maxc)
@@ -72,6 +90,8 @@ pub fn new(opts Options) !&App {
 		scheduler: sched
 		config:    cfg
 		aria2:     aria
+		limiter:   limiter
+		aria_mu:   sync.new_mutex()
 		log_mu:    sync.new_mutex()
 	}
 	if backend == 'aria2' {
@@ -88,6 +108,10 @@ pub fn (a &App) start() {
 
 // ensure_aria2 starts the daemon and the status poller once.
 fn (a &App) ensure_aria2() {
+	a.aria_mu.lock()
+	defer {
+		a.aria_mu.unlock()
+	}
 	if a.aria2.started {
 		return
 	}
@@ -113,6 +137,7 @@ fn (a &App) handle(mut req http.Request, mut res http.Response) ! {
 		res.header('Access-Control-Allow-Headers', 'Content-Type, X-Anget-Token, Authorization')
 		res.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PATCH, PUT, DELETE, OPTIONS')
 	}
+	res.header('X-Content-Type-Options', 'nosniff')
 	if req.method == 'OPTIONS' {
 		res.set_status(204)
 		return
@@ -167,12 +192,18 @@ pub fn safe_filename(name string) string {
 	n = n.all_after_last('/')
 	n = n.replace('\x00', '')
 	n = n.replace('..', '')
+	n = n.trim_left('.')
 	n = n.trim_space()
 	if n == '' || n == '.' {
 		n = 'download'
 	}
 	if n.len > 200 {
-		n = n[..200]
+		// 不要截断到 UTF-8 字符中间。
+		mut cut := 200
+		for cut > 0 && (n[cut] & 0xC0) == 0x80 {
+			cut--
+		}
+		n = n[..cut]
 	}
 	return n
 }
@@ -229,12 +260,12 @@ pub fn resolve_download_dir(base string, requested string) !string {
 		r = b + '/' + r
 	}
 	n := normalize_path(r)
-	if n != b && !n.starts_with(b + '/') {
+	if b != '/' && n != b && !n.starts_with(b + '/') {
 		return error('directory escapes the download base: ${requested}')
 	}
 	breal := normalize_path(os.real_path(b))
 	nreal := real_path_of(n)
-	if nreal != breal && !nreal.starts_with(breal + '/') {
+	if breal != '/' && nreal != breal && !nreal.starts_with(breal + '/') {
 		return error('directory escapes the download base (symlink): ${requested}')
 	}
 	return n

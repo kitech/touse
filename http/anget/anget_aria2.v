@@ -156,9 +156,8 @@ pub fn (c &Aria2Client) start() ! {
 		'--log-level=warn',
 		'--stop-with-process=${os.getpid()}',
 	]
-	if os.exists(session) {
-		args << '--input-file=${session}'
-	}
+	// 不加载 aria2 session：tasks.json 是唯一事实来源，否则重启后
+	// 同一文件会被 session 和重新提交各下载一次。
 	if c.global_max_speed > 0 {
 		args << '--max-overall-download-limit=${c.global_max_speed}'
 	}
@@ -300,8 +299,7 @@ pub fn (c &Aria2Client) remove(gid string) ! {
 	c.simple_call('aria2.forceRemove', gid)!
 }
 
-pub fn (c &Aria2Client) change_global_option(options map[string]string) ! {
-	if options.len == 0 {
+pub fn (c &Aria2Client) change_global_option(options map[string]string) ! {	if options.len == 0 {
 		return
 	}
 	mut pairs := []string{}
@@ -310,6 +308,24 @@ pub fn (c &Aria2Client) change_global_option(options map[string]string) ! {
 	}
 	params := c.token() + ',{' + pairs.join(',') + '}'
 	text := c.rpc('aria2.changeGlobalOption', params)!
+	r := json.decode[AriaStrResp](text) or { return error('aria2: ${err}') }
+	if r.error.code != 0 {
+		return error('aria2: ${r.error.message}')
+	}
+}
+
+// change_option updates options of one download (max-download-limit works on
+// active downloads).
+pub fn (c &Aria2Client) change_option(gid string, options map[string]string) ! {
+	if options.len == 0 {
+		return
+	}
+	mut pairs := []string{}
+	for k, v in options {
+		pairs << json.encode(k) + ':' + json.encode(v)
+	}
+	params := c.token() + ',' + json.encode(gid) + ',{' + pairs.join(',') + '}'
+	text := c.rpc('aria2.changeOption', params)!
 	r := json.decode[AriaStrResp](text) or { return error('aria2: ${err}') }
 	if r.error.code != 0 {
 		return error('aria2: ${r.error.message}')

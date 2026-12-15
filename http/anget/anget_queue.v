@@ -1,6 +1,7 @@
 module anget
 
 import sync
+import time
 
 // DownloadOptions are the engine settings snapshot used by worker threads.
 pub struct DownloadOptions {
@@ -10,6 +11,11 @@ pub mut:
 	proxy           string
 	connect_timeout int = 30
 	max_speed       i64
+	limiter         &BandwidthLimiter = unsafe { nil }
+	discard_partial bool
+	auto_retry      bool
+	retry_max       int = 3
+	retry_wait      int = 5
 }
 
 // Scheduler starts waiting tasks, bounded by max_running.
@@ -93,7 +99,28 @@ fn run_task(mgr &TaskManager, sched &Scheduler, id string, opts DownloadOptions)
 		'aria2' { aria2_run(mgr, sched.aria2, id, opts) }
 		else { mgr.mark_error(id, 'unknown backend: ${opts.backend}') }
 	}
+	if opts.auto_retry {
+		if t := mgr.get(id) {
+			if t.status == status_error && !t.deleted && !t.cancel_requested {
+				limit := if t.max_tries > 0 { t.max_tries } else { opts.retry_max }
+				if t.tries < limit {
+					mgr.append_log(id, 'auto retry in ${opts.retry_wait}s (${t.tries}/${limit})')
+					spawn delayed_retry(mgr, sched, id, opts.retry_wait)
+				}
+			}
+		}
+	}
 	sched.done()
+}
+
+fn delayed_retry(mgr &TaskManager, sched &Scheduler, id string, wait_seconds int) {
+	time.sleep(wait_seconds * time.second)
+	t := mgr.get(id) or { return }
+	if t.deleted || t.cancel_requested || t.status != status_error {
+		return
+	}
+	mgr.reset_for_resubmit(id)
+	sched.kick()
 }
 
 fn (s &Scheduler) done() {

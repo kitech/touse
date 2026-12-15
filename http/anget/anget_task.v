@@ -59,6 +59,7 @@ pub mut:
 	priority       int
 	max_speed      i64
 	max_tries      int
+	tries          int
 	etag           string
 	last_modified  string
 	error          TaskError
@@ -98,6 +99,8 @@ pub mut:
 	resumable     bool
 	priority      int
 	max_speed     i64
+	tries         int
+	max_tries     int
 	error         TaskError
 	created       i64
 	started       i64
@@ -127,6 +130,8 @@ fn (t &Task) view() TaskView {
 		resumable:     t.resumable
 		priority:      t.priority
 		max_speed:     t.max_speed
+		tries:         t.tries
+		max_tries:     t.max_tries
 		error:         t.error
 		created:       t.created
 		started:       t.started
@@ -218,7 +223,9 @@ mut:
 	dirty      bool
 	saved_rev  u64 = 1
 	last_save  i64
+	last_backup i64
 	save_count u64
+	max_tasks  int
 }
 
 pub fn new_task_manager(dir string) &TaskManager {
@@ -250,6 +257,10 @@ pub fn (m &TaskManager) next_id() string {
 
 pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
 	m.mu.lock()
+	if m.max_tasks > 0 && m.active_count_locked() >= m.max_tasks {
+		m.mu.unlock()
+		return error('task limit reached (${m.max_tasks})')
+	}
 	m.seq++
 	id := 't${m.seq}'
 	out := m.unique_out_locked(opts.dir, opts.out)
@@ -448,6 +459,10 @@ pub fn (m &TaskManager) active_count() int {
 	defer {
 		m.mu.unlock()
 	}
+	return m.active_count_locked()
+}
+
+fn (m &TaskManager) active_count_locked() int {
 	mut n := 0
 	for id in m.order {
 		t := m.tasks[id] or { continue }
@@ -456,6 +471,12 @@ pub fn (m &TaskManager) active_count() int {
 		}
 	}
 	return n
+}
+
+pub fn (m &TaskManager) set_max_tasks(n int) {
+	m.mu.lock()
+	m.max_tasks = n
+	m.mu.unlock()
 }
 
 // ids_matching returns the ids of non-deleted tasks matching a filter.
@@ -539,6 +560,7 @@ pub fn (m &TaskManager) set_resume_info(id string, etag string, last_modified st
 pub fn (m &TaskManager) mark_running(id string) {
 	m.mu.lock()
 	if mut t := m.tasks[id] {
+		t.tries++
 		t.status = status_running
 		t.phase = 'downloading'
 		t.started = time.now().unix()
@@ -562,6 +584,8 @@ pub fn (m &TaskManager) mark_complete(id string) {
 		if t.total > 0 {
 			t.done = t.total
 		}
+		// 传输已完成：丢弃仍在途的暂停请求。
+		t.pause_requested = false
 		m.rev++
 		t.updated_rev = m.rev
 		m.tasks[id] = t
@@ -1094,7 +1118,12 @@ fn (m &TaskManager) flush() ! {
 	m.dirty = false
 	m.last_save = time.now().unix_milli()
 	m.mu.unlock()
-	write_atomic(m.path(), json.encode(pf)) or {
+	now := time.now().unix_milli()
+	rotate := now - m.last_backup > 60000 || !os.exists(m.path() + '.bak')
+	if rotate {
+		m.last_backup = now
+	}
+	write_atomic(m.path(), json.encode(pf), rotate) or {
 		m.mu.lock()
 		m.dirty = true
 		m.mu.unlock()
@@ -1118,14 +1147,14 @@ pub fn (m &TaskManager) start_autosave() {
 
 fn C.fsync(fd int) int
 
-fn write_atomic(path string, text string) ! {
+fn write_atomic(path string, text string, rotate bool) ! {
 	tmp := path + '.tmp'
 	mut f := os.create(tmp)!
 	f.write_string(text)!
 	f.flush()
 	C.fsync(f.fd)
 	f.close()
-	if os.exists(path) {
+	if rotate && os.exists(path) {
 		os.cp(path, path + '.bak', os.CopyParams{}) or {}
 	}
 	os.mv(tmp, path)!
@@ -1138,6 +1167,9 @@ fn (m &TaskManager) snapshot_tasks() []Task {
 			mut tt := t
 			// 日志只在内存保留，不写入 tasks.json
 			tt.logs = []
+			// 切片是引用类型：锁外编码前必须深拷贝，避免工作线程同时修改。
+			tt.speed_history = t.speed_history.clone()
+			tt.files = t.files.clone()
 			out << tt
 		}
 	}
@@ -1146,7 +1178,8 @@ fn (m &TaskManager) snapshot_tasks() []Task {
 
 pub fn (m &TaskManager) load() ! {
 	mut last_err := ''
-	for p in [m.path(), m.path() + '.bak'] {
+	primary := m.path()
+	for p in [primary, primary + '.bak'] {
 		if !os.exists(p) {
 			continue
 		}
@@ -1155,7 +1188,19 @@ pub fn (m &TaskManager) load() ! {
 			last_err = '${p}: ${err}'
 			continue
 		}
+		if pf.version > persist_version {
+			last_err = '${p}: unsupported version ${pf.version}'
+			continue
+		}
 		m.apply_persist(pf)
+		if p != primary {
+			// 保留损坏文件并从备份恢复：改名为 .corrupt，避免下次写盘
+			// 时用损坏内容覆盖唯一的备份。
+			os.mv(primary, primary + '.corrupt') or {}
+			m.mu.lock()
+			m.dirty = true
+			m.mu.unlock()
+		}
 		return
 	}
 	if last_err != '' {
@@ -1165,6 +1210,8 @@ pub fn (m &TaskManager) load() ! {
 
 fn (m &TaskManager) apply_persist(pf PersistFile) {
 	m.mu.lock()
+	m.tasks = map[string]Task{}
+	m.order = []
 	m.rev = if pf.rev > 0 { pf.rev } else { 1 }
 	m.seq = pf.seq
 	for t in pf.tasks {

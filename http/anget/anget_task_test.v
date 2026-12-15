@@ -1,6 +1,7 @@
 module anget
 
 import os
+import vcp.json
 import vcp.vmm
 
 // The module spawns threads; vmm provides the Boehm GC thread shim. The
@@ -22,6 +23,8 @@ fn test_safe_filename() {
 	assert safe_filename('a b.txt') == 'a b.txt'
 	assert safe_filename('') == 'download'
 	assert safe_filename('..') == 'download'
+	assert safe_filename('...x') == 'x'
+	assert safe_filename('.hidden') == 'hidden'
 }
 
 fn test_validate_urls() {
@@ -244,4 +247,37 @@ fn test_load_backup() {
 	n.load() or { panic(err) }
 	assert n.ids().len == 1
 	assert n.ids()[0] == 't1'
+	assert os.exists(m.path() + '.corrupt')
+}
+
+fn test_load_rejects_future_version() {
+	d := temp_dir_for('version')
+	m := new_task_manager(d)
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/a']
+		out:     'a.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	text := os.read_file(m.path()) or { panic(err) }
+	mut pf := json.decode[PersistFile](text) or { panic(err) }
+	pf.version = persist_version + 1
+	os.write_file(m.path(), json.encode(pf)) or { panic(err) }
+	n := new_task_manager(d)
+	if _ := n.load() {
+		assert false
+	} else {
+		assert err.msg().contains('unsupported version')
+	}
+}
+
+fn test_bandwidth_limiter() {
+	l := new_bandwidth_limiter(1000)
+	assert l.consume(400) == 0
+	assert l.consume(400) == 0
+	assert l.consume(400) > 0
+	unlimited := new_bandwidth_limiter(0)
+	assert unlimited.consume(1000000) == 0
+	l.set_limit(0)
+	assert l.consume(1000000) == 0
 }
