@@ -1209,6 +1209,7 @@ pub:
 	title     string = 'dtray'
 	category  string = 'ApplicationStatus'
 	icon_name string
+	icon_theme_path string
 }
 
 pub struct Tray {
@@ -1221,6 +1222,7 @@ pub mut:
 	watcher_name   string
 	host_registered bool
 	icon_name      string
+	icon_theme_path string
 	title          string
 	tooltip_title  string
 	tooltip_body   string
@@ -1251,6 +1253,7 @@ pub fn new(opts TrayOptions) !&Tray {
 		watcher_name:    ''
 		host_registered: false
 		icon_name:       opts.icon_name
+		icon_theme_path: opts.icon_theme_path
 		title:           opts.title
 		tooltip_title:   ''
 		tooltip_body:    ''
@@ -1594,7 +1597,7 @@ fn (t &Tray) property_names(iface string) []string {
 		return ['Version', 'TextDirection', 'Status', 'IconThemePath']
 	}
 	if iface == 'org.kde.StatusNotifierItem' || iface == 'org.freedesktop.StatusNotifierItem' {
-		return ['Category', 'Id', 'Title', 'Status', 'WindowId', 'IconName', 'IconPixmap',
+		return ['Category', 'Id', 'Title', 'Status', 'WindowId', 'IconName', 'IconThemePath', 'IconPixmap',
 			'OverlayIconName', 'OverlayIconPixmap', 'AttentionIconName', 'AttentionIconPixmap',
 			'AttentionMovieName', 'ToolTip', 'ItemIsMenu', 'Menu']
 	}
@@ -1618,6 +1621,7 @@ fn property_signature(iface string, prop string) string {
 		'Status' { 's' }
 		'WindowId' { 'u' }
 		'IconName' { 's' }
+		'IconThemePath' { 's' }
 		'IconPixmap' { 'a(iiay)' }
 		'OverlayIconName' { 's' }
 		'OverlayIconPixmap' { 'a(iiay)' }
@@ -1659,6 +1663,7 @@ fn (t &Tray) append_property_value(lib &LibDBus, it &DBusMessageIter, iface stri
 		'Status' { append_string(lib, it, t.status)! }
 		'WindowId' { append_uint32(lib, it, 0)! }
 		'IconName' { append_string(lib, it, t.icon_name)! }
+		'IconThemePath' { append_string(lib, it, t.icon_theme_path)! }
 		'IconPixmap' { append_empty_pixmaps(lib, it)! }
 		'OverlayIconName' { append_string(lib, it, '')! }
 		'OverlayIconPixmap' { append_empty_pixmaps(lib, it)! }
