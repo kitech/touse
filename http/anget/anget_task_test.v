@@ -179,3 +179,69 @@ fn test_ids_matching() {
 	assert ids.len == 1
 	assert ids[0] == t1.id
 }
+
+fn test_list_deleted_only() {
+	d := temp_dir_for('deleted')
+	m := new_task_manager(d)
+	t := m.add(AddTaskOptions{
+		urls:    ['http://example.com/a']
+		out:     'a.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	m.soft_delete(t.id, false) or { panic(err) }
+	l := m.list(TaskFilter{
+		only_deleted: true
+	})
+	assert l.total == 1
+	assert l.tasks[0].id == t.id
+	assert m.list(TaskFilter{}).total == 0
+}
+
+fn test_save_coalescing() {
+	d := temp_dir_for('save')
+	m := new_task_manager(d)
+	m.save() or { panic(err) }
+	assert m.save_count == 0
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/a']
+		out:     'a.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	assert m.save_count == 1
+	// 同一时间窗内的第二次保存只标记脏，不写盘
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/b']
+		out:     'b.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	assert m.save_count == 1
+	m.flush() or { panic(err) }
+	assert m.save_count == 2
+}
+
+fn test_load_backup() {
+	d := temp_dir_for('backup')
+	m := new_task_manager(d)
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/a']
+		out:     'a.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	m.flush() or { panic(err) }
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/b']
+		out:     'b.bin'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	m.flush() or { panic(err) } // tasks.json.bak = 只含 t1 的版本
+	os.write_file(m.path(), 'not json') or { panic(err) }
+	n := new_task_manager(d)
+	n.load() or { panic(err) }
+	assert n.ids().len == 1
+	assert n.ids()[0] == 't1'
+}

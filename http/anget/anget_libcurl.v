@@ -1,6 +1,7 @@
 module anget
 
 import os
+import time
 import vcp.curlv
 import vcp.tcchf
 
@@ -59,6 +60,7 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	mut c := curlv.new()
 	c.url(url)
 	c.useragent(opts.user_agent)
+	c.followlocation(true)
 	if opts.connect_timeout > 0 {
 		c.timeout(opts.connect_timeout)
 	}
@@ -85,7 +87,7 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		curl: c
 	}
 	c.progresscb(progress_cb, voidptr(ctx))
-	c.get_tofile(part) or {
+	res := c.get_tofile(part) or {
 		mgr.set_resume_info(id, header_value(c.response_headers(), 'etag'), header_value(c.response_headers(), 'last-modified'))
 		cur := mgr.get(id) or { return }
 		if cur.cancel_requested {
@@ -95,14 +97,33 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		} else if cur.pause_requested {
 			mgr.append_log(id, 'libcurl: paused at ${cur.done}')
 			mgr.mark_paused(id)
-		} else if offset > 0 {
-			os.rm(part) or {}
-			mgr.append_log(id, 'libcurl: resume failed: ${err.msg()}')
-			mgr.mark_error(id, 'resume failed (${err.msg()}); partial file removed')
 		} else {
 			mgr.append_log(id, 'libcurl: error: ${err.msg()}')
-			mgr.mark_error(id, err.msg())
+			mut code := 'curl_${err.code()}'
+			if offset > 0 {
+				os.rm(part) or {}
+				code = 'resume_failed'
+			}
+			mgr.mark_error_ex(id, TaskError{
+				code:    code
+				message: err.msg()
+				backend: 'libcurl'
+				url:     url
+				at:      time.now().unix()
+			})
 		}
+		return
+	}
+	if res.stcode >= 300 {
+		os.rm(part) or {}
+		mgr.mark_error_ex(id, TaskError{
+			code:        'http_${res.stcode}'
+			message:     'HTTP ${res.stcode} ${res.stline}'
+			backend:     'libcurl'
+			url:         url
+			http_status: res.stcode
+			at:          time.now().unix()
+		})
 		return
 	}
 	mgr.set_resume_info(id, header_value(c.response_headers(), 'etag'), header_value(c.response_headers(), 'last-modified'))
@@ -121,7 +142,13 @@ pub fn libcurl_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		os.rm(final) or {}
 	}
 	os.mv(part, final) or {
-		mgr.mark_error(id, 'rename failed: ${err.msg()}')
+		mgr.mark_error_ex(id, TaskError{
+			code:    'rename_failed'
+			message: err.msg()
+			backend: 'libcurl'
+			url:     url
+			at:      time.now().unix()
+		})
 		return
 	}
 	size := os.file_size(final)

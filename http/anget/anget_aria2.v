@@ -375,7 +375,14 @@ pub fn (c &Aria2Client) sync(mgr &TaskManager) {
 			'error' {
 				if t.status != status_error {
 					mgr.append_log(id, 'aria2: error ${at.error_message} (${at.error_code})')
-					mgr.mark_error(id, 'aria2: ${at.error_message} (${at.error_code})')
+					u := if t.urls.len > 0 { t.urls[0] } else { '' }
+					mgr.mark_error_ex(id, TaskError{
+						code:    'aria2_${at.error_code}'
+						message: at.error_message
+						backend: 'aria2'
+						url:     u
+						at:      time.now().unix()
+					})
 				}
 			}
 			'removed' {
@@ -415,7 +422,14 @@ pub fn aria2_run(mgr &TaskManager, client &Aria2Client, id string, opts Download
 	}
 	gid := client.add_uri(t.urls, o) or {
 		mgr.append_log(id, 'aria2: submit failed: ${err.msg()}')
-		mgr.mark_error(id, err.msg())
+		u := if t.urls.len > 0 { t.urls[0] } else { '' }
+		mgr.mark_error_ex(id, TaskError{
+			code:    'aria2_rpc'
+			message: err.msg()
+			backend: 'aria2'
+			url:     u
+			at:      time.now().unix()
+		})
 		return
 	}
 	mgr.set_gid(id, gid)

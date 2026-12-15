@@ -51,6 +51,7 @@ pub fn new(opts Options) !&App {
 
 	mgr := new_task_manager(dir)
 	mgr.load() or { eprintln('anget: load tasks: ${err}') }
+	mgr.start_autosave()
 
 	backend := if opts.backend != '' { opts.backend } else { conf.backend }
 	dl := DownloadOptions{
@@ -76,8 +77,13 @@ pub fn new(opts Options) !&App {
 	if backend == 'aria2' {
 		app.ensure_aria2()
 	}
-	sched.kick()
 	return app
+}
+
+// start resumes tasks left waiting by a previous run. Call it after the HTTP
+// server is listening, not from new().
+pub fn (a &App) start() {
+	a.scheduler.kick()
 }
 
 // ensure_aria2 starts the daemon and the status poller once.
@@ -136,7 +142,7 @@ fn (a &App) handle(mut req http.Request, mut res http.Response) ! {
 	api_prefix := '/anget/api/v1/'
 	if path.starts_with(api_prefix) {
 		sub := path[api_prefix.len..]
-		a.handle_api(sub, mut req, mut res)!
+		a.handle_api(sub, mut req, mut res)
 		return
 	}
 	res.set_status(404)

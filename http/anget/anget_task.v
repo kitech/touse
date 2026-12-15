@@ -13,12 +13,17 @@ pub const status_error = 'error'
 pub const status_canceled = 'canceled'
 
 pub const persist_version = 1
+pub const save_interval_ms = 1000
 
 // TaskError is the JSON error object of a task.
 pub struct TaskError {
 pub mut:
-	code    string
-	message string
+	code        string
+	message     string
+	backend     string
+	url         string
+	http_status int
+	at          i64
 }
 
 // TaskFile is one file of a multi-file download.
@@ -140,6 +145,7 @@ pub mut:
 	q              string
 	backend        string
 	include_deleted bool
+	only_deleted   bool
 	limit          int = 50
 	offset         int
 	sort           string = 'created'
@@ -203,19 +209,25 @@ pub struct TaskManager {
 pub mut:
 	dir string
 mut:
-	mu    &sync.Mutex = unsafe { nil }
-	tasks map[string]Task
-	order []string
-	rev   u64 = 1
-	seq   int
+	mu         &sync.Mutex = unsafe { nil }
+	save_mu    &sync.Mutex = unsafe { nil }
+	tasks      map[string]Task
+	order      []string
+	rev        u64 = 1
+	seq        int
+	dirty      bool
+	saved_rev  u64 = 1
+	last_save  i64
+	save_count u64
 }
 
 pub fn new_task_manager(dir string) &TaskManager {
 	return &TaskManager{
-		dir:   dir
-		mu:    sync.new_mutex()
-		tasks: map[string]Task{}
-		rev:   1
+		dir:     dir
+		mu:      sync.new_mutex()
+		save_mu: sync.new_mutex()
+		tasks:   map[string]Task{}
+		rev:     1
 	}
 }
 
@@ -559,16 +571,25 @@ pub fn (m &TaskManager) mark_complete(id string) {
 }
 
 pub fn (m &TaskManager) mark_error(id string, msg string) {
+	m.mark_error_ex(id, TaskError{
+		code:    'download_failed'
+		message: msg
+	})
+}
+
+// mark_error_ex stores full backend error details.
+pub fn (m &TaskManager) mark_error_ex(id string, e TaskError) {
 	m.mu.lock()
 	if mut t := m.tasks[id] {
 		t.status = status_error
 		t.phase = 'error'
 		t.finished = time.now().unix()
 		t.speed = 0
-		t.error = TaskError{
-			code:    'download_failed'
-			message: msg
+		mut ne := e
+		if ne.at == 0 {
+			ne.at = t.finished
 		}
+		t.error = ne
 		m.rev++
 		t.updated_rev = m.rev
 		m.tasks[id] = t
@@ -919,9 +940,11 @@ pub fn (m &TaskManager) list(f TaskFilter) TaskList {
 			if f.since > 0 && t.updated_rev > f.since {
 				removed << t.id
 			}
-			if !f.include_deleted {
+			if !f.include_deleted && !f.only_deleted {
 				continue
 			}
+		} else if f.only_deleted {
+			continue
 		}
 		if statuses.len > 0 && t.status !in statuses {
 			continue
@@ -1035,17 +1058,77 @@ fn sort_views(mut views []TaskView, key string, desc bool) {
 
 pub fn (m &TaskManager) save() ! {
 	m.mu.lock()
+	if !m.dirty && m.saved_rev == m.rev {
+		m.mu.unlock()
+		return
+	}
+	now := time.now().unix_milli()
+	if now - m.last_save < save_interval_ms {
+		// 时间窗内只标记脏，由 autosave 或下一次 save 合并写盘。
+		m.dirty = true
+		m.mu.unlock()
+		return
+	}
+	m.dirty = true
+	m.mu.unlock()
+	m.flush()!
+}
+
+// flush writes the current snapshot if it changed since the last save.
+fn (m &TaskManager) flush() ! {
+	m.save_mu.lock()
+	defer {
+		m.save_mu.unlock()
+	}
+	m.mu.lock()
+	if !m.dirty && m.saved_rev == m.rev {
+		m.mu.unlock()
+		return
+	}
 	pf := PersistFile{
 		rev:   m.rev
 		seq:   m.seq
 		tasks: m.snapshot_tasks()
 	}
+	rev := m.rev
+	m.dirty = false
+	m.last_save = time.now().unix_milli()
 	m.mu.unlock()
-	text := json.encode(pf)
-	os.mkdir_all(m.dir) or {}
-	tmp := m.path() + '.tmp'
-	os.write_file(tmp, text)!
-	os.mv(tmp, m.path())!
+	write_atomic(m.path(), json.encode(pf)) or {
+		m.mu.lock()
+		m.dirty = true
+		m.mu.unlock()
+		return err
+	}
+	m.mu.lock()
+	m.saved_rev = rev
+	m.save_count++
+	m.mu.unlock()
+}
+
+// start_autosave flushes dirty state in the background.
+pub fn (m &TaskManager) start_autosave() {
+	spawn fn [m] () {
+		for {
+			time.sleep(250 * time.millisecond)
+			m.flush() or { eprintln('anget: save tasks: ${err}') }
+		}
+	}()
+}
+
+fn C.fsync(fd int) int
+
+fn write_atomic(path string, text string) ! {
+	tmp := path + '.tmp'
+	mut f := os.create(tmp)!
+	f.write_string(text)!
+	f.flush()
+	C.fsync(f.fd)
+	f.close()
+	if os.exists(path) {
+		os.cp(path, path + '.bak', os.CopyParams{}) or {}
+	}
+	os.mv(tmp, path)!
 }
 
 fn (m &TaskManager) snapshot_tasks() []Task {
@@ -1062,13 +1145,25 @@ fn (m &TaskManager) snapshot_tasks() []Task {
 }
 
 pub fn (m &TaskManager) load() ! {
-	p := m.path()
-	if !os.exists(p) {
+	mut last_err := ''
+	for p in [m.path(), m.path() + '.bak'] {
+		if !os.exists(p) {
+			continue
+		}
+		text := os.read_file(p)!
+		pf := json.decode[PersistFile](text) or {
+			last_err = '${p}: ${err}'
+			continue
+		}
+		m.apply_persist(pf)
 		return
 	}
-	text := os.read_file(p)!
-	mut pf := PersistFile{}
-	pf = json.decode[PersistFile](text) or { return error('tasks.json: ${err}') }
+	if last_err != '' {
+		return error(last_err)
+	}
+}
+
+fn (m &TaskManager) apply_persist(pf PersistFile) {
 	m.mu.lock()
 	m.rev = if pf.rev > 0 { pf.rev } else { 1 }
 	m.seq = pf.seq
@@ -1096,5 +1191,6 @@ pub fn (m &TaskManager) load() ! {
 		m.tasks[tt.id] = tt
 		m.order << tt.id
 	}
+	m.saved_rev = m.rev
 	m.mu.unlock()
 }

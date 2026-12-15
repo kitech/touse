@@ -1,6 +1,7 @@
 /* anget frontend - CSS 2.1 only (Opera 12 / Presto compatible) */
 html, body { margin: 0; padding: 0; }
-body { font: 12px Verdana, Tahoma, sans-serif; }
+body { font: 13px/1.5 "Microsoft YaHei", "WenQuanYi Micro Hei", "Noto Sans CJK SC", Verdana, Tahoma, sans-serif; }
+.clearfix { overflow: hidden; }
 #wrap { max-width: 1100px; margin: 0 auto; padding: 8px 10px 24px 10px; }
 a { text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -9,35 +10,59 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 /* ---- structure ---- */
 #header { padding: 8px 10px; border-bottom: 1px solid; margin-bottom: 10px; }
 #header .title { font-size: 16px; font-weight: bold; }
-#header .stats { margin-left: 16px; }
+#header .stats { margin-left: 16px; white-space: nowrap; }
 #header .header-actions { float: right; }
 #header .header-actions a { margin-left: 12px; }
 .panel { padding: 10px; border: 1px solid; margin-bottom: 10px; }
-#add form label { margin-right: 4px; }
-#add form input { margin-right: 10px; }
-#add form button { margin-left: 4px; }
+#add .field-row { margin-bottom: 6px; }
+#add .field-row label { display: inline-block; width: 60px; }
+#add .field-row input { margin-right: 8px; }
 #add-error { margin-top: 6px; }
 .toolbar { padding: 6px 4px; border-bottom: 1px solid; margin-bottom: 6px; }
 .toolbar a.filter { margin-right: 10px; }
+#filter .filter-row { margin-bottom: 4px; }
+#filter .filter-row-last { margin-bottom: 0; }
 #filter input, #filter select { margin-left: 8px; vertical-align: middle; }
 #clear-filter { margin-left: 8px; }
 .toolbar-right { float: right; }
 .toolbar-right button { margin-left: 6px; }
 #batch { padding: 6px 4px; }
 #batch button { margin-right: 4px; }
-#tasks { width: 100%; border-collapse: collapse; table-layout: auto; }
-#tasks th, #tasks td { text-align: left; padding: 5px 6px; vertical-align: top; border-bottom: 1px solid; }
+.table-wrap { overflow-x: auto; }
+#tasks { width: 100%; border-collapse: collapse; table-layout: fixed; }
+#tasks th, #tasks td { text-align: left; padding: 5px 6px; vertical-align: middle; border-bottom: 1px solid; }
 #tasks th { cursor: default; white-space: nowrap; }
 #tasks th.sortable { cursor: pointer; }
+#tasks th.col-sel { width: 26px; }
+#tasks th.col-size { width: 120px; }
+#tasks th.col-progress { width: 160px; }
+#tasks th.col-speed { width: 90px; }
+#tasks th.col-eta { width: 70px; }
+#tasks th.col-status { width: 72px; }
+#tasks th.col-actions { width: 150px; }
 #tasks th.num, #tasks td.num { text-align: right; white-space: nowrap; }
+#tasks td.num { font-family: "DejaVu Sans Mono", "Courier New", monospace; }
 #tasks td.col-actions { white-space: nowrap; }
 #tasks td.col-actions button { margin-right: 3px; }
-.task-name { font-weight: bold; word-break: break-all; }
-.task-url { font-size: 11px; word-break: break-all; }
+.task-name { font-weight: bold; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.msg-bar { padding: 6px 10px; margin-bottom: 10px; border: 1px solid #4ea1ff; }
+.msg-bar.error { border-color: #e05252; }
+.theme-dark .msg-bar { background: #24303d; color: #cfe3ff; }
+.theme-dark .msg-bar.error { background: #3a1f1f; color: #ffb3b3; }
+.theme-light .msg-bar { background: #eef5ff; color: #1a4a8a; }
+.theme-light .msg-bar.error { background: #fdecec; color: #8b1a1a; }
+.task-url { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .task-err { font-size: 11px; }
+.error-box { border: 1px solid #e05252; padding: 8px; margin-bottom: 8px; font-size: 12px; }
+.theme-dark .error-box { background: #3a1f1f; color: #ffb3b3; }
+.theme-light .error-box { background: #fdecec; color: #8b1a1a; }
+.error-box .hint { font-size: 11px; margin-top: 4px; }
+.error-box button { margin-top: 6px; }
+.theme-dark .status-error { color: #ff6b6b; }
+.theme-light .status-error { color: #c62828; }
 .progress { position: relative; width: 130px; height: 14px; border: 1px solid; overflow: hidden; }
 .progress .bar { height: 14px; width: 0; }
-.progress .progress-text { position: absolute; left: 4px; top: 1px; font-size: 10px; }
+.progress .progress-text { position: absolute; right: 4px; top: 1px; font-size: 10px; }
 .empty { text-align: center; padding: 30px 0; }
 #footer { margin-top: 10px; padding-top: 6px; border-top: 1px solid; }
 .footer-right { float: right; }
@@ -57,6 +82,9 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .field-row label { display: inline-block; width: 130px; }
 .hint { font-size: 11px; }
 .hidden { display: none; }
+
+/* ---- focus ---- */
+a:focus, button:focus, input:focus, select:focus { outline: 2px solid #4ea1ff; outline-offset: 1px; }
 
 /* simple view hides the optional columns */
 .view-simple .col-size,
@@ -78,6 +106,7 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .theme-dark .toolbar { border-color: #3c3c3c; }
 .theme-dark #tasks th, .theme-dark #tasks td { border-color: #333; }
 .theme-dark #tasks th { background: #2d2d30; }
+.theme-dark #tasks tr:nth-child(even) td { background: #232324; }
 .theme-dark #tasks tr:hover td { background: #2a2d2e; }
 .theme-dark tr.selected-row td { background: #37373d; }
 .theme-dark .progress { background: #333; border-color: #555; }
@@ -101,6 +130,7 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .theme-light .toolbar { border-color: #ccc; }
 .theme-light #tasks th, .theme-light #tasks td { border-color: #ddd; }
 .theme-light #tasks th { background: #eaeaea; }
+.theme-light #tasks tr:nth-child(even) td { background: #fafafa; }
 .theme-light #tasks tr:hover td { background: #f0f4fa; }
 .theme-light tr.selected-row td { background: #e3ecfa; }
 .theme-light .progress { background: #e0e0e0; border-color: #aaa; }
@@ -123,6 +153,21 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .st-paused .bar { background: #e0a030; }
 .st-waiting .bar { background: #9a9a9a; }
 .st-canceled .bar { background: #777; }
+.st-deleted .bar { background: #555; }
+
+/* ---- status text colors ---- */
+.st-running .col-status { color: #4ea1ff; }
+.st-complete .col-status { color: #4caf50; }
+.st-error .col-status { color: #e05252; }
+.st-paused .col-status { color: #e0a030; }
+.st-waiting .col-status { color: #9a9a9a; }
+.st-canceled .col-status { color: #777; }
+.st-deleted .col-status { color: #777; }
+
+/* ---- sort arrow ---- */
+#tasks .sort-arrow { font-size: 10px; }
+.theme-dark #tasks .sort-arrow { color: #4ea1ff; }
+.theme-light #tasks .sort-arrow { color: #1a73e8; }
 
 /* ---- request loading ---- */
 .loading { margin-left: 10px; font-size: 11px; }

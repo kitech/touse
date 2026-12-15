@@ -118,10 +118,12 @@ fn main() {
 	launcher.on_accept = yco_accept
 	if !opts.noanget {
 		adir := if opts.anget_dir != '' { opts.anget_dir } else { os.join_path(os.home_dir(), 'anget') }
-		anget_app := anget.new(anget.Options{
+		app := anget.new(anget.Options{
 			dir: adir
 		}) or { fail('anget: ${err.msg()}') }
-		launcher.anget_handler = anget.handler(anget_app)
+		launcher.anget_handler = anget.handler(app)
+		// 等 HTTP 服务器监听后再恢复上次的等待任务。
+		spawn anget_start_later(app)
 	}
 	if opts.nobigo {
 		launcher.bigo_enabled = false
@@ -382,4 +384,10 @@ fn default_config(listen string, token string, root string, fm string) haddy.Con
 fn fail(msg string) {
 	eprintln('haddy: ${msg}')
 	exit(1)
+}
+
+// anget_start_later resumes persisted tasks once the HTTP server is up.
+fn anget_start_later(app &anget.App) {
+	time.sleep(1 * time.second)
+	app.start()
 }

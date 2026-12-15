@@ -7,7 +7,7 @@
 </head>
 <body class="theme-dark">
 <div id="wrap">
-  <div id="header">
+  <div id="header" class="clearfix">
     <span class="title">anget 下载</span>
     <span id="global-stats" class="stats">--</span>
     <span id="loading" class="loading hidden">加载中…</span>
@@ -16,17 +16,25 @@
       <a href="#" id="toggle-settings">设置</a>
     </span>
   </div>
+  <div id="msg-bar" class="msg-bar hidden"></div>
   <div id="add" class="panel">
     <form id="add-form" action="api/v1/tasks" method="post">
-      <label for="add-url">URL</label>
-      <input type="text" id="add-url" name="url" size="48">
-      <label for="add-dir">保存到</label>
-      <input type="text" id="add-dir" name="dir" size="20">
-      <button type="button" id="dir-browse">浏览</button>
-      <select id="dir-list" class="hidden"></select>
-      <label for="add-out">文件名</label>
-      <input type="text" id="add-out" name="out" size="16">
-      <button type="submit" id="add-submit">添加任务</button>
+      <div class="field-row">
+        <label for="add-url">URL</label>
+        <input type="text" id="add-url" name="url" size="60">
+      </div>
+      <div class="field-row">
+        <label for="add-dir">保存到</label>
+        <input type="text" id="add-dir" name="dir" size="30" placeholder="留空=默认下载目录" title="留空则使用服务器配置的下载目录">
+        <span class="hint">留空=默认</span>
+        <button type="button" id="dir-browse">浏览</button>
+        <select id="dir-list" class="hidden"></select>
+      </div>
+      <div class="field-row">
+        <label for="add-out">文件名</label>
+        <input type="text" id="add-out" name="out" size="20" placeholder="留空=从 URL 推断" title="留空则根据 URL 自动生成文件名">
+        <button type="submit" id="add-submit">添加任务</button>
+      </div>
     </form>
     <div id="add-error" class="error hidden"></div>
   </div>
@@ -80,23 +88,28 @@
     </div>
   </div>
   <div id="filter" class="toolbar">
-    <a href="#" data-filter="all" class="filter active">全部</a>
-    <a href="#" data-filter="running" class="filter">下载中</a>
-    <a href="#" data-filter="waiting" class="filter">等待</a>
-    <a href="#" data-filter="paused" class="filter">暂停</a>
-    <a href="#" data-filter="complete" class="filter">已完成</a>
-    <a href="#" data-filter="error" class="filter">失败</a>
-    <input type="text" id="search" size="18" title="按文件名或 URL 搜索">
-    <select id="backend-filter">
-      <option value="">全部后端</option>
-      <option value="libcurl">libcurl</option>
-      <option value="aria2">aria2</option>
-    </select>
-    <a href="#" id="clear-filter" class="hidden">清除过滤</a>
-    <span class="toolbar-right">
-      <button type="button" id="refresh">刷新</button>
-      <button type="button" id="clear-finished">清除已完成</button>
-    </span>
+    <div class="filter-row">
+      <a href="#" data-filter="all" class="filter active">全部</a>
+      <a href="#" data-filter="running" class="filter">下载中</a>
+      <a href="#" data-filter="waiting" class="filter">等待</a>
+      <a href="#" data-filter="paused" class="filter">暂停</a>
+      <a href="#" data-filter="complete" class="filter">已完成</a>
+      <a href="#" data-filter="error" class="filter">失败</a>
+      <a href="#" data-filter="deleted" class="filter">已删除</a>
+    </div>
+    <div class="filter-row filter-row-last">
+      <input type="text" id="search" size="18" title="按文件名或 URL 搜索">
+      <select id="backend-filter">
+        <option value="">全部后端</option>
+        <option value="libcurl">libcurl</option>
+        <option value="aria2">aria2</option>
+      </select>
+      <a href="#" id="clear-filter" class="hidden">清除过滤</a>
+      <span class="toolbar-right">
+        <button type="button" id="refresh">刷新</button>
+        <button type="button" id="clear-finished">清除已完成</button>
+      </span>
+    </div>
   </div>
   <div id="batch" class="toolbar hidden">
     已选 <span id="sel-count">0</span> 项：
@@ -107,23 +120,25 @@
     <button type="button" data-bulk="delete">删除</button>
   </div>
   <div id="detail" class="panel hidden"></div>
+  <div class="table-wrap">
   <table id="tasks">
     <thead>
       <tr>
         <th class="col-sel"><input type="checkbox" id="sel-all" title="全选"></th>
-        <th class="sortable" data-sort="name">文件名 / URL</th>
-        <th class="sortable num col-size" data-sort="size">大小</th>
-        <th class="sortable" data-sort="progress">进度</th>
-        <th class="sortable num col-speed" data-sort="speed">速度</th>
-        <th class="sortable num col-eta" data-sort="eta">剩余</th>
-        <th class="sortable col-status" data-sort="status">状态</th>
+        <th class="sortable col-name" data-sort="name">文件名 / URL<span class="sort-arrow"></span></th>
+        <th class="sortable num col-size" data-sort="size">大小<span class="sort-arrow"></span></th>
+        <th class="sortable col-progress" data-sort="progress">进度<span class="sort-arrow"></span></th>
+        <th class="sortable num col-speed" data-sort="speed">速度<span class="sort-arrow"></span></th>
+        <th class="sortable num col-eta" data-sort="eta">剩余<span class="sort-arrow"></span></th>
+        <th class="sortable col-status" data-sort="status">状态<span class="sort-arrow"></span></th>
         <th class="col-actions">操作</th>
       </tr>
     </thead>
     <tbody id="tasks-body"></tbody>
   </table>
+  </div>
   <div id="empty" class="empty hidden">暂无下载任务</div>
-  <div id="footer">
+  <div id="footer" class="clearfix">
     <span id="footer-stats">--</span>
     <span class="footer-right">
       <a href="#" id="prev-page" class="hidden">上一页</a>

@@ -36,7 +36,8 @@
 		token: loadToken(),
 		stats: null,
 		detailId: '',
-		detailTimer: null
+		detailTimer: null,
+		msgTimer: null
 	};
 
 	function loadUi() {
@@ -164,6 +165,42 @@
 		return m + ':' + (sec < 10 ? '0' : '') + sec;
 	}
 
+	function taskSizeText(t) {
+		var total = t.total || 0;
+		var done = t.done || 0;
+		if (!total && t.files && t.files.length) {
+			total = t.files[0].total || 0;
+			done = t.files[0].done || 0;
+		}
+		if (!total) {
+			return t.status === 'complete' ? '0 B' : fmtSize(done) + ' / --';
+		}
+		return fmtSize(done) + ' / ' + fmtSize(total);
+	}
+
+	function errCodeText(e) {
+		if (!e || !e.code || e.code.indexOf('aria2_') !== 0) { return ''; }
+		var m = {
+			'2': '超时', '3': '资源不存在', '5': '速度过慢', '6': '网络问题',
+			'9': '磁盘空间不足', '13': '文件已存在', '18': '无法创建目录/文件',
+			'19': '域名解析失败', '22': 'HTTP 响应头异常', '23': '重定向过多',
+			'24': 'HTTP 认证失败', '29': '服务器无法处理请求'
+		};
+		return m[e.code.substring(6)] || '';
+	}
+
+	function errTextOf(t) {
+		var e = t.error || {};
+		var parts = [];
+		if (e.code) { parts.push(e.code); }
+		var hint = errCodeText(e);
+		if (hint) { parts.push(hint); }
+		if (e.http_status) { parts.push('HTTP ' + e.http_status); }
+		var text = parts.join(' · ');
+		if (e.message) { text += (text ? ': ' : '') + e.message; }
+		return text || '未知错误';
+	}
+
 	function fmtTime(t) {
 		if (!t) { return '--'; }
 		var d = new Date(t * 1000);
@@ -182,6 +219,7 @@
 	}
 
 	function percent(t) {
+		if (t.status === 'complete') { return 100; }
 		if (t.total > 0) { return Math.floor(t.done * 100 / t.total); }
 		return 0;
 	}
@@ -212,6 +250,11 @@
 			offset: state.page * state.ui.page_size
 		};
 		if (!fullMode) { q.since = state.sinceRev; }
+		if (state.ui.filter === 'deleted') {
+			q.status = '';
+			q.include_deleted = 'true';
+			q.deleted = 'only';
+		}
 		xhr('GET', API + 'tasks?' + enc(q), null, function (status, data) {
 			state.busy = false;
 			if (seq === reqSeq) {
@@ -327,6 +370,22 @@
 		renderBatch();
 		renderPager();
 		renderStats();
+		updateSortArrows();
+	}
+
+	function updateSortArrows() {
+		var ths = $('tasks').getElementsByTagName('th');
+		var i;
+		for (i = 0; i < ths.length; i++) {
+			var key = ths[i].getAttribute('data-sort');
+			if (!key) { continue; }
+			var arrow = ths[i].getElementsByTagName('span')[0];
+			if (!arrow) { continue; }
+			arrow.innerHTML = '';
+			if (key === state.ui.sort) {
+				arrow.appendChild(document.createTextNode(state.ui.order === 'asc' ? ' ▲' : ' ▼'));
+			}
+		}
 	}
 
 	function cell(cls, text, title) {
@@ -336,7 +395,7 @@
 	}
 
 	function renderRow(t) {
-		var tr = el('tr', 'st-' + t.status);
+		var tr = el('tr', 'st-' + (t.deleted ? 'deleted' : t.status));
 		tr.setAttribute('data-id', t.id);
 		if (t.id === state.detailId) { tr.className += ' selected-row'; }
 
@@ -345,18 +404,21 @@
 		cb.type = 'checkbox';
 		cb.setAttribute('data-id', t.id);
 		cb.checked = !!(state.selectAll || state.selected[t.id]);
+		if (t.deleted) { cb.disabled = true; }
 		tdSel.appendChild(cb);
 		tr.appendChild(tdSel);
 
 		var tdName = el('td', 'col-name');
 		tdName.appendChild(el('div', 'task-name', t.out || t.id));
 		tdName.appendChild(el('div', 'task-url', t.urls.join('  ')));
-		if (state.ui.view_mode === 'detailed' && t.error && t.error.message) {
-			tdName.appendChild(el('div', 'task-err', t.error.message));
+		if (t.error && (t.error.message || t.error.code)) {
+			if (state.ui.view_mode === 'detailed') {
+				tdName.appendChild(el('div', 'task-err', errTextOf(t)));
+			}
 		}
 		tr.appendChild(tdName);
 
-		tr.appendChild(cell('col-size num', fmtSize(t.done) + ' / ' + fmtSize(t.total)));
+		tr.appendChild(cell('col-size num', taskSizeText(t)));
 
 		var tdProg = el('td', 'col-progress');
 		var wrap = el('div', 'progress');
@@ -369,9 +431,18 @@
 
 		tr.appendChild(cell('col-speed num', fmtSpeed(t.speed)));
 		tr.appendChild(cell('col-eta num', fmtEta(t.eta)));
-		tr.appendChild(cell('col-status', statusText(t.status)));
+		var tdStatus = cell('col-status', t.deleted ? '已删除' : statusText(t.status));
+		if (t.status === 'error' && !t.deleted) {
+			tdStatus.className = 'col-status status-error';
+			tdStatus.setAttribute('title', errTextOf(t));
+		}
+		tr.appendChild(tdStatus);
 
 		var tdAct = el('td', 'col-actions');
+		if (t.deleted) {
+			tr.appendChild(tdAct);
+			return tr;
+		}
 		if (t.status === 'running' || t.status === 'waiting') {
 			tdAct.appendChild(actBtn(t.id, 'pause', '暂停'));
 		}
@@ -395,6 +466,10 @@
 	}
 
 	function renderBatch() {
+		if (state.ui.filter === 'deleted') {
+			$('batch').className = 'toolbar hidden';
+			return;
+		}
 		var n = selectedIds().length;
 		$('batch').className = n > 0 ? 'toolbar' : 'toolbar hidden';
 		$('sel-count').innerHTML = '';
@@ -427,7 +502,7 @@
 	function submitTask(force) {
 		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, force: force ? '1' : '' });
 		$('add-submit').disabled = true;
-		xhr('POST', API + 'tasks', body, function (status, data) {
+		xhr('POST', API + 'tasks', body, function (status, data, raw) {
 			$('add-submit').disabled = false;
 			var e = $('add-error');
 			if (status === 201 && data && data.ok) {
@@ -444,8 +519,32 @@
 			}
 			e.className = 'error';
 			e.innerHTML = '';
-			e.appendChild(document.createTextNode(data && data.error ? data.error.message : '添加失败'));
+			e.appendChild(document.createTextNode(taskErrorText(status, data, raw)));
 		}, { label: '添加任务' });
+	}
+
+	function taskErrorText(status, data, raw) {
+		var text = '';
+		if (status === 0) {
+			text = '请求超时或连接失败';
+		} else if (data && data.error) {
+			var e = data.error;
+			text = (e.code ? e.code + ': ' : '') + (e.message || '未知错误') + ' (HTTP ' + status + ')';
+		} else {
+			var snippet = raw ? raw.substring(0, 200) : '';
+			text = 'HTTP ' + status + (snippet ? ': ' + snippet : '');
+		}
+		if (status === 401) { text += '（需要 token，请在设置中填写）'; }
+		return text;
+	}
+
+	function showMsg(text, bad) {
+		var m = $('msg-bar');
+		m.className = bad ? 'msg-bar error' : 'msg-bar';
+		m.innerHTML = '';
+		m.appendChild(document.createTextNode(text));
+		if (state.msgTimer) { window.clearTimeout(state.msgTimer); }
+		state.msgTimer = window.setTimeout(function () { m.className = 'msg-bar hidden'; }, 8000);
 	}
 
 	function setButtonsDisabled(disabled) {
@@ -465,9 +564,13 @@
 		}
 		var body = enc({ delete_data: action === 'delete' ? 'false' : '' });
 		setButtonsDisabled(true);
-		xhr('POST', API + 'tasks/' + encodeURIComponent(id) + '/' + action, body, function () {
+		xhr('POST', API + 'tasks/' + encodeURIComponent(id) + '/' + action, body, function (status, data, raw) {
 			setButtonsDisabled(false);
-			fetchTasks(false);
+			if (status === 200 && data && data.ok) {
+				fetchTasks(false);
+			} else {
+				showMsg(taskErrorText(status, data, raw), true);
+			}
 		}, { label: '执行操作' });
 	}
 
@@ -478,10 +581,23 @@
 			if (!window.confirm('对 ' + ids.length + ' 个任务执行 ' + action + ' ?')) { return; }
 		}
 		setButtonsDisabled(true);
-		xhr('POST', API + 'tasks/bulk', enc({ action: action, ids: ids.join(',') }), function (status, data) {
+		xhr('POST', API + 'tasks/bulk', enc({ action: action, ids: ids.join(',') }), function (status, data, raw) {
 			setButtonsDisabled(false);
-			if (data && data.ok && data.data && data.data.failed && data.data.failed.length) {
-				window.alert('部分失败: ' + data.data.failed.length + ' 项');
+			if (status !== 200 || !data || !data.ok) {
+				showMsg(taskErrorText(status, data, raw), true);
+				return;
+			}
+			var failed = (data.data && data.data.failed) ? data.data.failed : [];
+			var okCount = (data.data && data.data.ok) ? data.data.ok.length : 0;
+			if (failed.length) {
+				var parts = [];
+				var i;
+				for (i = 0; i < failed.length && i < 5; i++) {
+					parts.push(failed[i].id + ': ' + failed[i].error);
+				}
+				showMsg('成功 ' + okCount + '，失败 ' + failed.length + ': ' + parts.join('; '), true);
+			} else {
+				showMsg('操作完成: ' + okCount + ' 项', false);
 			}
 			state.selected = {};
 			state.selectAll = false;
@@ -496,10 +612,10 @@
 		$('detail').appendChild(el('div', '', '加载中…'));
 		if (state.detailTimer) { window.clearInterval(state.detailTimer); }
 		state.detailTimer = window.setInterval(function () { refreshDetailChart(id); }, 1000);
-		xhr('GET', API + 'tasks/' + encodeURIComponent(id), null, function (status, data) {
+		xhr('GET', API + 'tasks/' + encodeURIComponent(id), null, function (status, data, raw) {
 			if (status !== 200 || !data || !data.ok) {
 				$('detail').innerHTML = '';
-				$('detail').appendChild(el('div', 'error', '任务加载失败'));
+				$('detail').appendChild(el('div', 'error', '任务加载失败: ' + taskErrorText(status, data, raw)));
 				return;
 			}
 			renderDetail(data.data);
@@ -519,13 +635,26 @@
 		d.appendChild(head);
 		var tbl = el('table', 'detail-table');
 		addDetailRow(tbl, 'ID / 后端', t.id + ' / ' + t.backend + (t.gid !== '' ? ' / ' + t.gid : ''));
-		addDetailRow(tbl, '状态', statusText(t.status) + ' (' + t.phase + ')');
+		addDetailRow(tbl, '状态', (t.deleted ? '已删除' : statusText(t.status)) + ' (' + t.phase + ')');
 		addDetailRow(tbl, 'URL', t.urls.join('  '));
 		addDetailRow(tbl, '目录 / 文件', t.dir + ' / ' + t.out);
-		addDetailRow(tbl, '大小', fmtSize(t.done) + ' / ' + fmtSize(t.total) + ' (' + percent(t) + '%)');
+		addDetailRow(tbl, '大小', taskSizeText(t) + ' (' + percent(t) + '%)');
 		addDetailRow(tbl, '速度 / 平均 / 剩余', fmtSpeed(t.speed) + ' / ' + fmtSpeed(t.avg_speed) + ' / ' + fmtEta(t.eta));
 		addDetailRow(tbl, '创建 / 开始 / 结束', fmtTime(t.created) + ' / ' + fmtTime(t.started) + ' / ' + fmtTime(t.finished));
-		if (t.error && t.error.message) { addDetailRow(tbl, '错误', t.error.message); }
+		if (t.status === 'error' || (t.error && (t.error.message || t.error.code))) {
+			var box = el('div', 'error-box');
+			box.appendChild(el('b', '', '错误: ' + (t.error.code || 'unknown')));
+			box.appendChild(el('div', '', errTextOf(t)));
+			if (t.error.url) { box.appendChild(el('div', 'hint', 'URL: ' + t.error.url)); }
+			if (t.error.backend) {
+				box.appendChild(el('div', 'hint', '后端: ' + t.error.backend + (t.error.at ? ' · ' + fmtTime(t.error.at) : '')));
+			}
+			var rb = el('button', 'act', '重试');
+			rb.setAttribute('type', 'button');
+			rb.setAttribute('data-retry', t.id);
+			box.appendChild(rb);
+			d.appendChild(box);
+		}
 		if (t.files && t.files.length) {
 			var i;
 			for (i = 0; i < t.files.length; i++) {
@@ -542,12 +671,16 @@
 		drawSpeedChart(chart, t.speed_history);
 		var logBox = el('pre', 'task-log', '加载日志...');
 		d.appendChild(logBox);
-		xhr('GET', API + 'tasks/' + encodeURIComponent(t.id) + '/log?tail=50', null, function (status, data) {
+		xhr('GET', API + 'tasks/' + encodeURIComponent(t.id) + '/log?tail=50', null, function (status, data, raw) {
 			logBox.innerHTML = '';
 			if (status === 200 && data && data.ok) {
-				logBox.appendChild(document.createTextNode(data.data.join('\n')));
+				if (data.data && data.data.length) {
+					logBox.appendChild(document.createTextNode(data.data.join('\n')));
+				} else {
+					logBox.appendChild(document.createTextNode('（无日志）'));
+				}
 			} else {
-				logBox.appendChild(document.createTextNode('（无日志）'));
+				logBox.appendChild(document.createTextNode('日志加载失败: ' + taskErrorText(status, data, raw)));
 			}
 		}, { quiet: true });
 	}
@@ -627,7 +760,11 @@
 	}
 
 	function loadConfig() {
-		xhr('GET', API + 'config', null, function (status, data) {			if (status !== 200 || !data || !data.ok) { return; }
+		xhr('GET', API + 'config', null, function (status, data, raw) {
+			if (status !== 200 || !data || !data.ok) {
+				showMsg(taskErrorText(status, data, raw), true);
+				return;
+			}
 			var c = data.data;
 			$('cfg-backend').value = c.backend;
 			$('cfg-dir').value = c.download_dir;
@@ -656,10 +793,13 @@
 		};
 
 		$('dir-browse').onclick = function () {
-			xhr('GET', API + 'dirs?' + enc({ path: $('add-dir').value }), null, function (status, data) {
+			xhr('GET', API + 'dirs?' + enc({ path: $('add-dir').value }), null, function (status, data, raw) {
 				var sel = $('dir-list');
 				sel.innerHTML = '';
-				if (status !== 200 || !data || !data.ok) { return; }
+				if (status !== 200 || !data || !data.ok) {
+					showMsg(taskErrorText(status, data, raw), true);
+					return;
+				}
 				if (data.data.parent) {
 					var up = document.createElement('option');
 					up.value = data.data.parent;
@@ -690,7 +830,13 @@
 				if (state.tasks[i].status === 'complete') { ids.push(state.tasks[i].id); }
 			}
 			if (!ids.length) { return; }
-			xhr('POST', API + 'tasks/bulk', enc({ action: 'delete', ids: ids.join(',') }), function () { fetchTasks(false); }, { label: '清除已完成' });
+			xhr('POST', API + 'tasks/bulk', enc({ action: 'delete', ids: ids.join(',') }), function (status, data, raw) {
+				if (status !== 200 || !data || !data.ok) {
+					showMsg(taskErrorText(status, data, raw), true);
+					return;
+				}
+				fetchTasks(false);
+			}, { label: '清除已完成' });
 		};
 
 		var filters = document.getElementsByTagName('a');
@@ -833,7 +979,7 @@
 				max_connection_per_server: $('cfg-conns').value,
 				min_split_size: $('cfg-minsplit').value
 			});
-			xhr('POST', API + 'config', body, function (status, data) {
+			xhr('POST', API + 'config', body, function (status, data, raw) {
 				if (status === 200 && data && data.ok) {
 					var d = data.data;
 					var msg = '已应用: ' + d.applied.join(', ');
@@ -842,7 +988,7 @@
 					}
 					showConfigMsg(msg, false);
 				} else {
-					showConfigMsg(data && data.error ? data.error.message : '保存失败', true);
+					showConfigMsg(taskErrorText(status, data, raw), true);
 				}
 			}, { label: '保存配置' });
 			return false;
@@ -894,6 +1040,10 @@
 
 		$('detail').onclick = function (ev) {
 			var target = ev.target || ev.srcElement;
+			if (target.getAttribute && target.getAttribute('data-retry')) {
+				doAction(target.getAttribute('data-retry'), 'retry');
+				return false;
+			}
 			if (target.getAttribute && target.getAttribute('data-close')) {
 				window.location.hash = '';
 				hideDetail();

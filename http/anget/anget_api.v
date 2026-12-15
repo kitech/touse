@@ -274,14 +274,17 @@ fn (a &App) check_auth(req &http.Request, p &Params) bool {
 	return given == token
 }
 
-fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) ! {
+fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) {
 	method := req.method
 	rev := a.manager.current_rev()
 	if req.body.len > 1024 * 1024 {
 		api_error(mut res, 413, 'payload_too_large', 'request body exceeds 1 MB', rev)
 		return
 	}
-	params := parse_params(req)!
+	params := parse_params(req) or {
+		api_error(mut res, 400, 'bad_request', 'invalid form/query: ${err}', rev)
+		return
+	}
 	if !a.check_auth(req, params) {
 		api_error(mut res, 401, 'unauthorized', 'invalid or missing token', rev)
 		return
@@ -413,6 +416,8 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					q:               params.first('q')
 					backend:         params.first('backend')
 					include_deleted: params.first('include_deleted') in ['1', 'true']
+						|| params.first('deleted') == 'only'
+					only_deleted:    params.first('deleted') == 'only'
 					limit:           params.first('limit').int()
 					offset:          params.first('offset').int()
 					sort:            params.first('sort')
@@ -490,7 +495,11 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	}
 
 	if method == 'POST' && sub == 'tasks' {
-		a.add_task(params, mut req, mut res)!
+		a.add_task(params, mut req, mut res) or {
+			a.log('add task failed: ${err}')
+			eprintln('anget: add task failed: ${err}')
+			api_error(mut res, 500, 'internal', err.msg(), a.manager.current_rev())
+		}
 		return
 	}
 
