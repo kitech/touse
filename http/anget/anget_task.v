@@ -54,6 +54,8 @@ pub mut:
 	priority       int
 	max_speed      i64
 	max_tries      int
+	etag           string
+	last_modified  string
 	error          TaskError
 	created        i64
 	started        i64
@@ -297,6 +299,24 @@ pub fn (m &TaskManager) ids() []string {
 		m.mu.unlock()
 	}
 	return m.order.clone()
+}
+
+// set_resume_info remembers ETag/Last-Modified for If-Range resume checks.
+pub fn (m &TaskManager) set_resume_info(id string, etag string, last_modified string) {
+	if etag == '' && last_modified == '' {
+		return
+	}
+	m.mu.lock()
+	if mut t := m.tasks[id] {
+		if etag != '' {
+			t.etag = etag
+		}
+		if last_modified != '' {
+			t.last_modified = last_modified
+		}
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
 }
 
 pub fn (m &TaskManager) mark_running(id string) {
