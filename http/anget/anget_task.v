@@ -293,6 +293,75 @@ pub fn (m &TaskManager) find_by_url(url string) ?Task {
 	return none
 }
 
+// find_by_gid maps an aria2 GID back to a task id.
+pub fn (m &TaskManager) find_by_gid(gid string) ?string {
+	if gid == '' {
+		return none
+	}
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if t.gid == gid {
+			return id
+		}
+	}
+	return none
+}
+
+pub fn (m &TaskManager) set_gid(id string, gid string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.gid = gid
+		m.tasks[id] = t
+	}
+}
+
+// update_from_backend copies progress reported by aria2 without touching rev.
+pub fn (m &TaskManager) update_from_backend(id string, done i64, total i64, speed i64) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.done = done
+		if total > 0 {
+			t.total = total
+		}
+		t.speed = speed
+		if speed > 0 && t.total > done {
+			t.eta = (t.total - done) / speed
+		} else {
+			t.eta = 0
+		}
+		m.tasks[id] = t
+	}
+}
+
+// reset_for_resubmit drops a stale backend id and queues the task again.
+pub fn (m &TaskManager) reset_for_resubmit(id string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.gid = ''
+		t.status = status_waiting
+		t.phase = 'queued'
+		t.pause_requested = false
+		t.cancel_requested = false
+		t.error = TaskError{}
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+}
+
 pub fn (m &TaskManager) ids() []string {
 	m.mu.lock()
 	defer {
@@ -372,8 +441,20 @@ pub fn (m &TaskManager) mark_error(id string, msg string) {
 	m.save() or {}
 }
 
-pub fn (m &TaskManager) mark_paused(id string) {
+pub fn (m &TaskManager) mark_waiting(id string) {
 	m.mu.lock()
+	if mut t := m.tasks[id] {
+		t.status = status_waiting
+		t.phase = 'queued'
+		t.speed = 0
+		m.rev++
+		t.updated_rev = m.rev
+		m.tasks[id] = t
+	}
+	m.mu.unlock()
+}
+
+pub fn (m &TaskManager) mark_paused(id string) {	m.mu.lock()
 	if mut t := m.tasks[id] {
 		t.status = status_paused
 		t.phase = 'paused'

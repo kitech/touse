@@ -106,10 +106,11 @@ pub mut:
 
 pub struct BackendInfo {
 pub mut:
-	id        string
-	available bool
-	version   string
-	detail    string
+	id            string
+	available     bool
+	rpc_connected bool
+	version       string
+	detail        string
 }
 
 pub struct BackendsEnvelope {
@@ -254,13 +255,20 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					version:   'vcp/curlv'
 					detail:    'in-process, one Curl per task'
 				}
-				aria := os.find_abs_path_of_executable('aria2c') or { '' }
-				list << BackendInfo{
-					id:        'aria2'
-					available: aria != ''
-					version:   if aria != '' { 'aria2c found' } else { '' }
-					detail:    if aria != '' { aria } else { 'aria2c not in PATH' }
+				aria := os.find_abs_path_of_executable(a.aria2.path) or { '' }
+				mut arinfo := BackendInfo{
+					id:            'aria2'
+					available:     aria != ''
+					rpc_connected: a.aria2.started
+					detail:        if aria != '' { aria } else { 'aria2c not in PATH' }
 				}
+				if a.aria2.started {
+					arinfo.version = a.aria2.get_version() or { '' }
+					if arinfo.version != '' {
+						arinfo.detail = 'rpc 127.0.0.1:${a.aria2.port} (${arinfo.version})'
+					}
+				}
+				list << arinfo
 				res.json(BackendsEnvelope{
 					data: list
 					rev:  rev
@@ -304,7 +312,8 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	if (method == 'POST' || method == 'PATCH') && (sub == 'config' || sub == 'config/update') {
 		patch := map[string][]string{}
 		for key in ['backend', 'download_dir', 'max_concurrent', 'global_max_speed',
-			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default'] {
+			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default',
+			'aria2_path', 'split', 'max_connection_per_server', 'min_split_size'] {
 			vals := params.all(key)
 			if vals.len > 0 {
 				patch[key] = vals
@@ -320,6 +329,17 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			connect_timeout: conf.connect_timeout
 			max_speed:       conf.global_max_speed
 		})
+		if conf.backend == 'aria2' {
+			a.ensure_aria2()
+		}
+		if a.aria2.started {
+			a.aria2.configure(conf.max_concurrent, conf.global_max_speed, conf.split,
+				conf.max_connection_per_server, conf.min_split_size)
+			a.aria2.change_global_option({
+				'max-concurrent-downloads':   conf.max_concurrent.str()
+				'max-overall-download-limit': conf.global_max_speed.str()
+			}) or {}
+		}
 		res.json(ConfigPatchEnvelope{
 			data: result
 			rev:  a.manager.current_rev()
@@ -335,7 +355,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	if method == 'POST' && sub == 'tasks/bulk' {
 		action := params.first('action')
 		ids := params.first('ids').split(',').map(it.trim_space()).filter(it != '')
-		result := a.manager.bulk(action, ids)
+		result := a.bulk(action, ids)
 		a.scheduler.kick()
 		res.json(BulkEnvelope{
 			data: result
@@ -385,6 +405,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				return
 			}
 			if method == 'DELETE' || (method == 'POST' && params.first('_method') == 'DELETE') {
+				a.stop_task(id)
 				a.manager.soft_delete(id, params.first('delete_data') == 'true') or {
 					api_error(mut res, 404, 'not_found', err.msg(), rev)
 					return
@@ -404,7 +425,13 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
 						return
 					}
-					if t.status == status_running {
+					if t.backend == 'aria2' && t.gid != '' && a.aria2.started {
+						a.aria2.pause(t.gid) or {
+							api_error(mut res, 503, 'backend_unavailable', err.msg(), rev)
+							return
+						}
+						a.manager.mark_paused(id)
+					} else if t.status == status_running {
 						a.manager.request_pause(id)
 					} else if t.status == status_waiting {
 						a.manager.mark_paused(id)
@@ -419,11 +446,27 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					return
 				}
 				'resume' {
-					a.manager.resume(id) or {
-						api_error(mut res, 409, 'conflict', err.msg(), rev)
+					t := a.manager.get(id) or {
+						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
 						return
 					}
-					a.scheduler.kick()
+					if t.backend == 'aria2' && t.gid != '' && a.aria2.started {
+						a.aria2.unpause(t.gid) or {
+							a.manager.reset_for_resubmit(id)
+							a.scheduler.kick()
+						}
+						if cur := a.manager.get(id) {
+							if cur.status != status_waiting {
+								a.manager.mark_running(id)
+							}
+						}
+					} else {
+						a.manager.resume(id) or {
+							api_error(mut res, 409, 'conflict', err.msg(), rev)
+							return
+						}
+						a.scheduler.kick()
+					}
 					res.json(SimpleEnvelope{
 						data: 'resumed'
 						rev:  a.manager.current_rev()
@@ -431,6 +474,11 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					return
 				}
 				'retry' {
+					if t := a.manager.get(id) {
+						if t.backend == 'aria2' {
+							a.manager.set_gid(id, '')
+						}
+					}
 					a.manager.resume(id) or {
 						api_error(mut res, 409, 'conflict', err.msg(), rev)
 						return
@@ -447,9 +495,14 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 						api_error(mut res, 404, 'not_found', 'task ${id} not found', rev)
 						return
 					}
-					a.manager.request_cancel(id)
-					if t.status != status_running {
+					if t.backend == 'aria2' && t.gid != '' && a.aria2.started {
+						a.aria2.remove(t.gid) or {}
 						a.manager.mark_canceled(id)
+					} else {
+						a.manager.request_cancel(id)
+						if t.status != status_running {
+							a.manager.mark_canceled(id)
+						}
 					}
 					res.json(SimpleEnvelope{
 						data: 'cancel requested'
@@ -458,6 +511,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					return
 				}
 				'delete' {
+					a.stop_task(id)
 					a.manager.soft_delete(id, params.first('delete_data') == 'true') or {
 						api_error(mut res, 404, 'not_found', err.msg(), rev)
 						return
@@ -576,4 +630,38 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		data: task.view()
 		rev:  a.manager.current_rev()
 	})
+}
+
+// stop_task stops a running/waiting task on its backend before deletion.
+fn (a &App) stop_task(id string) {
+	t := a.manager.get(id) or { return }
+	if t.status != status_running && t.status != status_waiting {
+		return
+	}
+	if t.backend == 'aria2' && t.gid != '' && a.aria2.started {
+		a.aria2.remove(t.gid) or {}
+		return
+	}
+	a.manager.request_cancel(id)
+}
+
+// bulk forwards aria2 control calls, then applies the local state changes.
+fn (a &App) bulk(action string, ids []string) BulkResult {
+	if a.aria2.started {
+		for id in ids {
+			t := a.manager.get(id) or { continue }
+			if t.backend != 'aria2' || t.gid == '' {
+				continue
+			}
+			match action {
+				'pause' { a.aria2.pause(t.gid) or {} }
+				'resume' { a.aria2.unpause(t.gid) or {} }
+				'cancel' { a.aria2.remove(t.gid) or {} }
+				'delete' { a.aria2.remove(t.gid) or {} }
+				'retry' { a.manager.set_gid(id, '') }
+				else {}
+			}
+		}
+	}
+	return a.manager.bulk(action, ids)
 }

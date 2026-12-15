@@ -16,6 +16,10 @@ pub mut:
 	connect_timeout  int = 30
 	allow_cors       bool
 	ui_poll_default  int = 1000
+	aria2_path       string = 'aria2c'
+	split            int = 5
+	max_connection_per_server int = 1
+	min_split_size   string = '20M'
 }
 
 // ConfigPatchResult reports what a config update changed.
@@ -132,6 +136,32 @@ pub fn (c &ConfigStore) update(patch map[string][]string) ConfigPatchResult {
 				n := value.int()
 				if n >= 250 {
 					next.ui_poll_default = n
+					result.applied << key
+				}
+			}
+			'aria2_path' {
+				if value != '' {
+					next.aria2_path = value
+					result.restart_required << key
+				}
+			}
+			'split' {
+				n := value.int()
+				if n >= 1 {
+					next.split = n
+					result.applied << key
+				}
+			}
+			'max_connection_per_server' {
+				n := value.int()
+				if n >= 1 && n <= 16 {
+					next.max_connection_per_server = n
+					result.applied << key
+				}
+			}
+			'min_split_size' {
+				if value != '' {
+					next.min_split_size = value
 					result.applied << key
 				}
 			}

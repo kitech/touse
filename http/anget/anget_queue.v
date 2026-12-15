@@ -21,6 +21,7 @@ mut:
 	manager &TaskManager
 	running int
 	opts    DownloadOptions
+	aria2   &Aria2Client = unsafe { nil }
 }
 
 pub fn new_scheduler(mgr &TaskManager, opts DownloadOptions, max_running int) &Scheduler {
@@ -46,6 +47,12 @@ pub fn (s &Scheduler) set_options(opts DownloadOptions) {
 	s.mu.unlock()
 }
 
+pub fn (s &Scheduler) set_aria2(client &Aria2Client) {
+	s.mu.lock()
+	s.aria2 = client
+	s.mu.unlock()
+}
+
 pub fn (s &Scheduler) set_max(n int) {
 	s.mu.lock()
 	s.max_running = if n < 1 { 1 } else if n > 16 { 16 } else { n }
@@ -66,6 +73,9 @@ pub fn (s &Scheduler) kick() {
 			}
 			t := s.manager.get(id) or { continue }
 			if t.status == status_waiting && !t.pause_requested && !t.cancel_requested && !t.deleted {
+				if t.backend == 'aria2' && t.gid != '' {
+					continue
+				}
 				s.running++
 				start << id
 			}
@@ -80,7 +90,7 @@ pub fn (s &Scheduler) kick() {
 fn run_task(mgr &TaskManager, sched &Scheduler, id string, opts DownloadOptions) {
 	match opts.backend {
 		'libcurl' { libcurl_run(mgr, id, opts) }
-		'aria2' { mgr.mark_error(id, 'aria2 backend is not implemented yet') }
+		'aria2' { aria2_run(mgr, sched.aria2, id, opts) }
 		else { mgr.mark_error(id, 'unknown backend: ${opts.backend}') }
 	}
 	sched.done()

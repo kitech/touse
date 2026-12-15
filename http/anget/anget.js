@@ -375,7 +375,7 @@
 		head.appendChild(close);
 		d.appendChild(head);
 		var tbl = el('table', 'detail-table');
-		addDetailRow(tbl, 'ID / 后端', t.id + ' / ' + t.backend);
+		addDetailRow(tbl, 'ID / 后端', t.id + ' / ' + t.backend + (t.gid !== '' ? ' / ' + t.gid : ''));
 		addDetailRow(tbl, '状态', statusText(t.status) + ' (' + t.phase + ')');
 		addDetailRow(tbl, 'URL', t.urls.join('  '));
 		addDetailRow(tbl, '目录 / 文件', t.dir + ' / ' + t.out);
@@ -425,6 +425,10 @@
 			$('cfg-conc').value = String(c.max_concurrent);
 			$('cfg-speed').value = c.global_max_speed ? String(c.global_max_speed) : '0';
 			$('cfg-poll').value = String(c.ui_poll_default);
+			$('cfg-aria-path').value = c.aria2_path;
+			$('cfg-split').value = String(c.split);
+			$('cfg-conns').value = String(c.max_connection_per_server);
+			$('cfg-minsplit').value = c.min_split_size;
 		});
 	}
 
@@ -582,7 +586,11 @@
 				download_dir: $('cfg-dir').value,
 				max_concurrent: $('cfg-conc').value,
 				global_max_speed: $('cfg-speed').value,
-				ui_poll_default: $('cfg-poll').value
+				ui_poll_default: $('cfg-poll').value,
+				aria2_path: $('cfg-aria-path').value,
+				split: $('cfg-split').value,
+				max_connection_per_server: $('cfg-conns').value,
+				min_split_size: $('cfg-minsplit').value
 			});
 			xhr('POST', API + 'config', body, function (status, data) {
 				if (status === 200 && data && data.ok) {

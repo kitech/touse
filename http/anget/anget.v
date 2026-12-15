@@ -18,6 +18,7 @@ pub mut:
 	manager   &TaskManager
 	scheduler &Scheduler
 	config    &ConfigStore
+	aria2     &Aria2Client
 }
 
 // new creates the data directory, loads config and tasks, and starts the
@@ -56,13 +57,33 @@ pub fn new(opts Options) !&App {
 	}
 	maxc := if opts.max_concurrent > 0 { opts.max_concurrent } else { conf.max_concurrent }
 	sched := new_scheduler(mgr, dl, maxc)
-	sched.kick()
-	return &App{
+	aria := new_aria2_client(dir, expand_home(conf.download_dir), conf.aria2_path)
+	aria.configure(conf.max_concurrent, conf.global_max_speed, conf.split, conf.max_connection_per_server, conf.min_split_size)
+	sched.set_aria2(aria)
+	app := &App{
 		dir:       dir
 		manager:   mgr
 		scheduler: sched
 		config:    cfg
+		aria2:     aria
 	}
+	if backend == 'aria2' {
+		app.ensure_aria2()
+	}
+	sched.kick()
+	return app
+}
+
+// ensure_aria2 starts the daemon and the status poller once.
+fn (a &App) ensure_aria2() {
+	if a.aria2.started {
+		return
+	}
+	a.aria2.start() or {
+		eprintln('anget: aria2: ${err}')
+		return
+	}
+	spawn aria2_poll_loop(a.aria2, a.manager)
 }
 
 // handler returns the http.Handler mounted at /anget/.

@@ -44,6 +44,14 @@
           <input type="text" id="cfg-speed" name="global_max_speed" size="10"> <span class="hint">如 0、500K、2M</span></div>
         <div class="field-row"><label for="cfg-poll">页面轮询(ms)</label>
           <input type="text" id="cfg-poll" name="ui_poll_default" size="8"></div>
+        <div class="field-row"><label for="cfg-aria-path">aria2c 路径</label>
+          <input type="text" id="cfg-aria-path" name="aria2_path" size="30"></div>
+        <div class="field-row"><label for="cfg-split">aria2 分片</label>
+          <input type="text" id="cfg-split" name="split" size="5">
+          <span class="hint">每服务器连接</span>
+          <input type="text" id="cfg-conns" name="max_connection_per_server" size="5"></div>
+        <div class="field-row"><label for="cfg-minsplit">最小分片</label>
+          <input type="text" id="cfg-minsplit" name="min_split_size" size="8"> <span class="hint">如 1M、20M</span></div>
         <div class="field-row"><button type="submit">保存服务器设置</button></div>
       </form>
       <div id="config-msg" class="msg hidden"></div>
