@@ -14,6 +14,7 @@ $if windows {
 	#include <arpa/inet.h>
 	#include <unistd.h>
 	#include <errno.h>
+	#include <fcntl.h>
 }
 
 // C.timeval is used only for SO_RCVTIMEO on POSIX systems.
@@ -120,6 +121,10 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 	if fd < 0 {
 		return error('http: socket() failed (${net.error_code()})')
 	}
+	$if !windows {
+		// Children must not inherit the listening socket: it would keep the port bound.
+		C.fcntl(fd, C.F_SETFD, C.FD_CLOEXEC)
+	}
 	set_reuse_addr(fd)
 	if addr.family() == net.AddrFamily.ip6 {
 		zero := i32(0)
@@ -136,12 +141,17 @@ fn open_tcp_listener(addr &net.Addr, backlog int) !int {
 	if C.bind(fd, voidptr(addr), addr.len()) != 0 {
 		code := net.error_code()
 		close_socket(fd)
-		return error('http: bind() failed (${code})')
+		$if !windows {
+			if code == C.EADDRINUSE {
+				return error('http: bind() failed on ${addr.str()}: address already in use (${code})')
+			}
+		}
+		return error('http: bind() failed on ${addr.str()} (${code})')
 	}
 	if C.listen(fd, backlog) != 0 {
 		code := net.error_code()
 		close_socket(fd)
-		return error('http: listen() failed (${code})')
+		return error('http: listen() failed on ${addr.str()} (${code})')
 	}
 	return fd
 }

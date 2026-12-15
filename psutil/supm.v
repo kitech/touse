@@ -2,6 +2,66 @@ module psutil
 
 import os
 
+c99 {
+#ifndef _WIN32
+#include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
+#ifdef __linux__
+#include <sys/prctl.h>
+#endif
+#ifdef __FreeBSD__
+#include <sys/procctl.h>
+#endif
+#endif
+
+// Spawn argv[0] in cwd and arm an automatic parent-death signal, so the kernel
+// stops the child even when the parent crashes (no parent cleanup code has to run).
+// argv must be NULL terminated. Returns the child pid, or -1.
+int vbi_spawn_exit_withp(void *argvp, char *cwd) {
+#ifdef _WIN32
+	return -1;
+#else
+	char **argv = (char **)argvp;
+	pid_t parent = getpid();
+	pid_t pid = fork();
+	if (pid != 0) return (int)pid;
+#ifdef __linux__
+	prctl(PR_SET_PDEATHSIG, SIGKILL);
+	if (getppid() != parent) _exit(127); // parent died before prctl was armed
+#endif
+#ifdef __FreeBSD__
+	int sig = SIGKILL;
+	procctl(P_PID, 0, PROC_PDEATHSIG_CTL, &sig);
+#endif
+	if (cwd != NULL && cwd[0] != '\0') chdir(cwd);
+	execvp(argv[0], argv);
+	_exit(127);
+#endif
+}
+
+// stop and reap a child started by vbi_spawn_exit_withp
+void vbi_stop_child(int pid) {
+#ifndef _WIN32
+	kill(pid, SIGSTOP);
+	kill(pid, SIGTERM);
+	kill(pid, SIGKILL);
+	int status = 0;
+	waitpid(pid, &status, 0);
+#endif
+}
+}
+fn C.vbi_spawn_exit_withp(voidptr, charptr) int
+fn C.vbi_stop_child(int)
+
+@[params]
+pub struct SupvisOption {
+    pub mut:
+    // exit_withp lets the kernel kill started children when this process dies,
+    // instead of relying on cleanup code that a crash skips.
+    exit_withp bool
+}
+
 @[params]
 pub struct SvOption {
     pub mut:
@@ -25,6 +85,7 @@ pub struct VbiProc {
     opts SvOption
     
     p &os.Process = vnil
+    pid int
     // rp voidptr
 }
 
@@ -36,10 +97,13 @@ pub interface SvBackend {
 pub struct Supvis {
     pub mut:
     procs map[string]&VbiProc
+    exit_withp bool
 }
 
-pub fn Supvis.new() &Supvis {
-    sv := &Supvis{}
+pub fn Supvis.new(opts SupvisOption) &Supvis {
+    sv := &Supvis{
+        exit_withp: opts.exit_withp
+    }
     
     return sv
 }
@@ -61,6 +125,22 @@ pub fn (sv &Supvis) start(name string) {
         return
     }
     
+    $if !windows {
+        if sv.exit_withp {
+            mut cargv := []&char{}
+            cargv << ps.opts.exe.str
+            for arg in ps.opts.args {
+                cargv << arg.str
+            }
+            cargv << unsafe { &char(nil) }
+            ps.pid = C.vbi_spawn_exit_withp(cargv.data, ps.opts.wkdir.str)
+            if ps.pid < 0 {
+                dump('spawn $name failed')
+            }
+            return
+        }
+    }
+    
     p := os.new_process(ps.opts.exe)
     p.set_args(ps.opts.args)
     p.set_work_folder(ps.opts.wkdir)
@@ -72,6 +152,13 @@ pub fn (sv &Supvis) stop(name string) {
     ps := sv.procs[name] or {
         dump('not exist $name')
         return
+    }
+    $if !windows {
+        if ps.pid > 0 {
+            C.vbi_stop_child(ps.pid)
+            ps.pid = 0
+            return
+        }
     }
     ps.p.signal_stop()
     ps.p.signal_term()
