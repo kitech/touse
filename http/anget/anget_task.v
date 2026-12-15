@@ -273,6 +273,24 @@ pub fn (m &TaskManager) get(id string) ?Task {
 	return none
 }
 
+// find_by_url returns the first non-deleted task that already uses url.
+pub fn (m &TaskManager) find_by_url(url string) ?Task {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	for id in m.order {
+		t := m.tasks[id] or { continue }
+		if t.deleted {
+			continue
+		}
+		if url in t.urls {
+			return t
+		}
+	}
+	return none
+}
+
 pub fn (m &TaskManager) ids() []string {
 	m.mu.lock()
 	defer {

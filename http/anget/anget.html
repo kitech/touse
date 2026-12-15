@@ -67,6 +67,13 @@
     <a href="#" data-filter="paused" class="filter">暂停</a>
     <a href="#" data-filter="complete" class="filter">已完成</a>
     <a href="#" data-filter="error" class="filter">失败</a>
+    <input type="text" id="search" size="18" title="按文件名或 URL 搜索">
+    <select id="backend-filter">
+      <option value="">全部后端</option>
+      <option value="libcurl">libcurl</option>
+      <option value="aria2">aria2</option>
+    </select>
+    <a href="#" id="clear-filter" class="hidden">清除过滤</a>
     <span class="toolbar-right">
       <button type="button" id="refresh">刷新</button>
       <button type="button" id="clear-finished">清除已完成</button>

@@ -173,6 +173,7 @@ pub mut:
 	max_speed string
 	max_tries int
 	pause     bool
+	force     bool
 }
 
 fn api_error(mut res http.Response, status int, code string, msg string, rev u64) {
@@ -500,6 +501,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut max_speed := p.first('max_speed')
 	mut max_tries := p.first('max_tries').int()
 	mut pause := p.first('pause') in ['1', 'true']
+	mut force := p.first('force') in ['1', 'true']
 	ct := req.header('content-type') or { '' }
 	if ct.to_lower().contains('application/json') && req.body.len > 0 {
 		jr := json.decode[AddTaskRequest](req.body_text()) or {
@@ -530,10 +532,19 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 			max_tries = jr.max_tries
 		}
 		pause = pause || jr.pause
+		force = force || jr.force
 	}
 	valid := validate_urls(urls) or {
 		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
 		return
+	}
+	if !force {
+		for u in valid {
+			if dup := a.manager.find_by_url(u) {
+				api_error(mut res, 409, 'conflict', 'duplicate url: ${dup.id} (${dup.out})', a.manager.current_rev())
+				return
+			}
+		}
 	}
 	conf := a.config.get()
 	dir := resolve_download_dir(conf.download_dir, dir_req) or {

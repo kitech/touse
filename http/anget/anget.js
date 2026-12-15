@@ -10,6 +10,8 @@
 		sort: 'created',
 		order: 'desc',
 		filter: 'all',
+		q: '',
+		backend: '',
 		view_mode: 'detailed',
 		confirm_delete: true,
 		auto_refresh: true
@@ -144,6 +146,8 @@
 		state.busy = true;
 		var q = {
 			status: state.ui.filter === 'all' ? '' : state.ui.filter,
+			q: state.ui.q,
+			backend: state.ui.backend,
 			sort: state.ui.sort,
 			order: state.ui.order,
 			limit: state.ui.page_size,
@@ -193,7 +197,12 @@
 		}
 		body.innerHTML = '';
 		body.appendChild(frag);
-		$('empty').className = state.tasks.length ? 'empty hidden' : 'empty';
+		var empty = $('empty');
+		empty.className = state.tasks.length ? 'empty hidden' : 'empty';
+		empty.innerHTML = '';
+		empty.appendChild(document.createTextNode(
+			state.ui.q !== '' || state.ui.backend !== '' || state.ui.filter !== 'all' ? '无匹配任务' : '暂无下载任务'));
+		syncFilterControls();
 		renderBatch();
 		renderPager();
 		renderStats();
@@ -292,6 +301,27 @@
 		$('page-info').appendChild(document.createTextNode('第 ' + (state.page + 1) + ' / ' + pages + ' 页'));
 		$('prev-page').className = state.page > 0 ? '' : 'hidden';
 		$('next-page').className = state.page + 1 < pages ? '' : 'hidden';
+	}
+
+	function submitTask(force) {
+		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, force: force ? '1' : '' });
+		xhr('POST', API + 'tasks', body, function (status, data) {
+			var e = $('add-error');
+			if (status === 201 && data && data.ok) {
+				e.className = 'error hidden';
+				$('add-url').value = '';
+				$('add-out').value = '';
+				fetchTasks();
+				return;
+			}
+			if (status === 409 && window.confirm((data && data.error ? data.error.message : '重复 URL') + '\n仍要添加吗？')) {
+				submitTask(true);
+				return;
+			}
+			e.className = 'error';
+			e.innerHTML = '';
+			e.appendChild(document.createTextNode(data && data.error ? data.error.message : '添加失败'));
+		});
 	}
 
 	function doAction(id, action) {
@@ -408,20 +438,7 @@
 	function initEvents() {
 		$('add-form').onsubmit = function (ev) {
 			if (ev && ev.preventDefault) { ev.preventDefault(); }
-			var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value });
-			xhr('POST', API + 'tasks', body, function (status, data) {
-				var e = $('add-error');
-				if (status === 201 && data && data.ok) {
-					e.className = 'error hidden';
-					$('add-url').value = '';
-					$('add-out').value = '';
-					fetchTasks();
-				} else {
-					e.className = 'error';
-					e.innerHTML = '';
-					e.appendChild(document.createTextNode(data && data.error ? data.error.message : '添加失败'));
-				}
-			});
+			submitTask(false);
 			return false;
 		};
 
@@ -450,6 +467,38 @@
 				};
 			}
 		}
+
+		var searchTimer = null;
+		$('search').onkeyup = function () {
+			if (searchTimer) { window.clearTimeout(searchTimer); }
+			searchTimer = window.setTimeout(function () {
+				state.ui.q = $('search').value;
+				state.page = 0;
+				syncFilterControls();
+				saveUi();
+				fetchTasks();
+			}, 300);
+		};
+		$('backend-filter').onchange = function () {
+			state.ui.backend = this.value;
+			state.page = 0;
+			syncFilterControls();
+			saveUi();
+			fetchTasks();
+		};
+		$('clear-filter').onclick = function () {
+			state.ui.q = '';
+			state.ui.backend = '';
+			state.ui.filter = 'all';
+			$('search').value = '';
+			$('backend-filter').value = '';
+			markActiveFilter();
+			syncFilterControls();
+			state.page = 0;
+			saveUi();
+			fetchTasks();
+			return false;
+		};
 
 		$('sel-all').onclick = function () {
 			state.selectAll = this.checked;
@@ -565,6 +614,10 @@
 			try { window.localStorage.removeItem('anget.ui'); } catch (e) {}
 			state.ui = loadUi();
 			applyTheme();
+			$('search').value = state.ui.q || '';
+			$('backend-filter').value = state.ui.backend || '';
+			markActiveFilter();
+			syncFilterControls();
 			setPoll();
 			fillUiForm();
 			renderStats();
@@ -609,6 +662,11 @@
 		}
 	}
 
+	function syncFilterControls() {
+		var active = state.ui.q !== '' || state.ui.backend !== '' || state.ui.filter !== 'all';
+		$('clear-filter').className = active ? '' : 'hidden';
+	}
+
 	function fillUiForm() {
 		$('ui-theme').value = state.ui.theme;
 		$('ui-poll').value = String(state.ui.poll_ms);
@@ -619,6 +677,9 @@
 		applyTheme();
 		fillUiForm();
 		markActiveFilter();
+		$('search').value = state.ui.q || '';
+		$('backend-filter').value = state.ui.backend || '';
+		syncFilterControls();
 		initEvents();
 		setPoll();
 		fetchTasks();

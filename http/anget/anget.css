@@ -19,6 +19,8 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 #add-error { margin-top: 6px; }
 .toolbar { padding: 6px 4px; border-bottom: 1px solid; margin-bottom: 6px; }
 .toolbar a.filter { margin-right: 10px; }
+#filter input, #filter select { margin-left: 8px; vertical-align: middle; }
+#clear-filter { margin-left: 8px; }
 .toolbar-right { float: right; }
 .toolbar-right button { margin-left: 6px; }
 #batch { padding: 6px 4px; }
