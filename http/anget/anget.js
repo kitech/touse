@@ -220,6 +220,47 @@
 		return m + ':' + (sec < 10 ? '0' : '') + sec;
 	}
 
+	function utf8Len(s) {
+		var n = 0;
+		for (var i = 0; i < s.length; i++) {
+			var c = s.charCodeAt(i);
+			if (c < 0x80) { n += 1; }
+			else if (c < 0x800) { n += 2; }
+			else if (c >= 0xD800 && c <= 0xDBFF) { n += 4; i++; }
+			else { n += 3; }
+		}
+		return n;
+	}
+
+	function truncUtf8(s, max) {
+		while (utf8Len(s) > max) { s = s.substring(0, s.length - 1); }
+		return s;
+	}
+
+	// safeName mirrors the backend safe_filename().
+	function safeName(name) {
+		var n = name.trim();
+		n = n.replace(/\\/g, '/');
+		n = n.substring(n.lastIndexOf('/') + 1);
+		n = n.replace(/\x00/g, '');
+		n = n.replace(/\.\./g, '');
+		n = n.replace(/^\.+/, '');
+		n = n.trim();
+		if (n === '' || n === '.') { n = 'download'; }
+		return truncUtf8(n, 200);
+	}
+
+	// urlFilename mirrors the backend filename_from_url().
+	function urlFilename(u) {
+		var s = u.trim();
+		var q = s.indexOf('?');
+		if (q >= 0) { s = s.substring(0, q); }
+		var h = s.indexOf('#');
+		if (h >= 0) { s = s.substring(0, h); }
+		s = s.substring(s.lastIndexOf('/') + 1);
+		return safeName(s);
+	}
+
 	function taskSizeText(t) {
 		var total = t.total || 0;
 		var done = t.done || 0;
@@ -886,6 +927,16 @@
 			if (ev && ev.preventDefault) { ev.preventDefault(); }
 			submitTask(false);
 			return false;
+		};
+
+		$('add-auto').onclick = function () {
+			var raw = $('add-url').value;
+			var u = raw.split(/\s+/)[0];
+			if (!u) {
+				showMsg('请先填写 URL', true);
+				return;
+			}
+			$('add-out').value = urlFilename(u);
 		};
 
 		$('dir-browse').onclick = function () {

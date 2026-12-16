@@ -21,7 +21,7 @@
     <form id="add-form" action="api/v1/tasks" method="post">
       <div class="field-row">
         <label for="add-url">URL</label>
-        <input type="text" id="add-url" name="url" size="60">
+        <input type="text" id="add-url" name="url" size="84">
       </div>
       <div class="field-row">
         <label for="add-dir">保存到</label>
@@ -32,7 +32,8 @@
       </div>
       <div class="field-row">
         <label for="add-out">文件名</label>
-        <input type="text" id="add-out" name="out" size="20" placeholder="留空=从 URL 推断" title="留空则根据 URL 自动生成文件名">
+        <input type="text" id="add-out" name="out" size="28" placeholder="留空=从 URL 推断" title="留空则根据 URL 自动生成文件名">
+        <button type="button" id="add-auto" title="从 URL 生成文件名，可再修改">自动</button>
         <label for="add-speed">限速</label>
         <input type="text" id="add-speed" size="8" placeholder="留空=不限" title="如 500K、2M">
         <label for="add-tries">重试</label>
