@@ -190,6 +190,13 @@ pub mut:
 	rev  u64
 }
 
+pub struct UiEnvelope {
+pub mut:
+	ok   bool = true
+	data string
+	rev  u64
+}
+
 pub struct SimpleIdsEnvelope {
 pub mut:
 	ok   bool = true
@@ -485,6 +492,13 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 				})
 				return
 			}
+			'ui' {
+				res.json(UiEnvelope{
+					data: a.ui.get()
+					rev:  rev
+				})
+				return
+			}
 			else {}
 		}
 	}
@@ -540,6 +554,32 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			rev:  a.manager.current_rev()
 		})
 		a.log('config updated: ${result.applied.join(',')}')
+		return
+	}
+
+	if method == 'POST' && (sub == 'ui' || sub == 'ui/update') {
+		mut jp := params
+		merge_json_params(mut jp, req) or {
+			api_error(mut res, 400, 'bad_request', err.msg(), rev)
+			return
+		}
+		data := jp.first('data')
+		if data == '' {
+			api_error(mut res, 400, 'bad_request', 'missing data', rev)
+			return
+		}
+		if data.len > 65536 {
+			api_error(mut res, 413, 'payload_too_large', 'ui settings exceed 64 KB', rev)
+			return
+		}
+		merged := a.ui.merge(data) or {
+			api_error(mut res, 400, 'bad_request', err.msg(), rev)
+			return
+		}
+		res.json(UiEnvelope{
+			data: merged
+			rev:  a.manager.current_rev()
+		})
 		return
 	}
 

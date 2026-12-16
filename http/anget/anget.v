@@ -23,6 +23,7 @@ pub mut:
 	config    &ConfigStore = vnil
 	aria2     &Aria2Client  = vnil
 	limiter   &BandwidthLimiter = vnil
+	ui        &UiStore = vnil
 mut:
 	aria_mu &sync.Mutex = unsafe { nil }
 	log_mu &sync.Mutex = unsafe { nil }
@@ -84,6 +85,8 @@ pub fn new(opts Options) !&App {
 	aria := new_aria2_client(dir, expand_home(conf.download_dir), conf.aria2_path)
 	aria.configure(conf.max_concurrent, conf.global_max_speed, conf.split, conf.max_connection_per_server, conf.min_split_size)
 	sched.set_aria2(aria)
+	uistore := new_ui_store(dir)
+	uistore.load()
 	app := &App{
 		dir:       dir
 		manager:   mgr
@@ -91,6 +94,7 @@ pub fn new(opts Options) !&App {
 		config:    cfg
 		aria2:     aria
 		limiter:   limiter
+		ui:        uistore
 		aria_mu:   sync.new_mutex()
 		log_mu:    sync.new_mutex()
 	}

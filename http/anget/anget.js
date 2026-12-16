@@ -58,10 +58,60 @@
 		return ui;
 	}
 
-	function saveUi() {
+	var uiSaveTimer = null;
+
+	function uiJson() {
+		return JSON.stringify(state.ui);
+	}
+
+	function saveUiLocal() {
 		try {
-			window.localStorage.setItem('anget.ui', JSON.stringify(state.ui));
-		} catch (e) {}
+			window.localStorage.setItem('anget.ui', uiJson());
+			return true;
+		} catch (e) {
+			return false;
+		}
+	}
+
+	function saveUiServer(cb) {
+		xhr('POST', API + 'ui', enc({ data: uiJson() }), function (status, data, raw) {
+			if (cb) { cb(status === 200 && data && data.ok, status, data, raw); }
+		}, { quiet: true, label: '保存设置' });
+	}
+
+	function saveUi() {
+		saveUiLocal();
+		if (uiSaveTimer) { window.clearTimeout(uiSaveTimer); }
+		uiSaveTimer = window.setTimeout(function () {
+			uiSaveTimer = null;
+			saveUiServer(null);
+		}, 800);
+	}
+
+	function saveUiNow(cb) {
+		if (uiSaveTimer) {
+			window.clearTimeout(uiSaveTimer);
+			uiSaveTimer = null;
+		}
+		var localOk = saveUiLocal();
+		updateStorageStatus();
+		saveUiServer(function (ok, status, data, raw) {
+			if (cb) { cb(ok && localOk, ok, localOk, status, data, raw); }
+		});
+	}
+
+	function updateStorageStatus() {
+		var ok = true;
+		try {
+			window.localStorage.setItem('anget.probe', '1');
+			window.localStorage.removeItem('anget.probe');
+		} catch (e) {
+			ok = false;
+		}
+		var e = $('ui-storage');
+		if (!e) { return; }
+		e.innerHTML = '';
+		e.appendChild(document.createTextNode(ok ? '本地存储：可用' : '本地存储：不可用（将依赖服务端保存）'));
 	}
 
 	function loadToken() {
@@ -69,7 +119,12 @@
 	}
 
 	function saveToken(t) {
-		try { window.localStorage.setItem('anget.token', t); } catch (e) {}
+		try {
+			window.localStorage.setItem('anget.token', t);
+			return true;
+		} catch (e) {
+			return false;
+		}
 	}
 
 	function $(id) { return document.getElementById(id); }
@@ -1043,7 +1098,7 @@
 			if (p >= 250) { state.ui.poll_ms = p; }
 			state.ui.confirm_delete = $('ui-confirm').checked;
 			state.token = $('ui-token').value;
-			saveToken(state.token);
+			var tokenOk = saveToken(state.token);
 			var cols = [];
 			if ($('col-size').checked) { cols.push('size'); }
 			if ($('col-speed').checked) { cols.push('speed'); }
@@ -1051,10 +1106,18 @@
 			if ($('col-status').checked) { cols.push('status'); }
 			if ($('col-actions').checked) { cols.push('actions'); }
 			state.ui.columns = cols;
-			saveUi();
 			applyTheme();
 			setPoll();
 			renderStats();
+			saveUiNow(function (allOk, serverOk, localOk, status, data, raw) {
+				if (!tokenOk) {
+					showMsg('页面设置已保存，但 token 无法写入本地存储', true);
+				} else if (serverOk) {
+					showMsg('页面设置已保存' + (localOk ? '' : '（本地存储不可用，已存服务端）'), false);
+				} else {
+					showMsg('保存失败: ' + taskErrorText(status, data, raw), true);
+				}
+			});
 		};
 
 		$('ui-reset').onclick = function () {
@@ -1068,6 +1131,44 @@
 			setPoll();
 			fillUiForm();
 			renderStats();
+			saveUiNow(function (allOk, serverOk, localOk, status, data, raw) {
+				if (serverOk) {
+					showMsg('已恢复默认设置', false);
+				} else {
+					showMsg('恢复默认失败: ' + taskErrorText(status, data, raw), true);
+				}
+			});
+		};
+
+		$('ui-export').onclick = function () {
+			$('ui-transfer').value = uiJson();
+			showMsg('设置已导出到文本框', false);
+		};
+
+		$('ui-import').onclick = function () {
+			var text = $('ui-transfer').value;
+			var saved;
+			try {
+				saved = JSON.parse(text);
+			} catch (e) {
+				showMsg('导入失败: 不是合法 JSON', true);
+				return;
+			}
+			var k;
+			for (k in saved) {
+				if (saved.hasOwnProperty(k)) { state.ui[k] = saved[k]; }
+			}
+			applyTheme();
+			fillUiForm();
+			setPoll();
+			render();
+			saveUiNow(function (allOk, serverOk, localOk, status, data, raw) {
+				if (serverOk) {
+					showMsg('导入成功', false);
+				} else {
+					showMsg('导入保存失败: ' + taskErrorText(status, data, raw), true);
+				}
+			});
 		};
 
 		$('prev-page').onclick = function () {
@@ -1131,8 +1232,30 @@
 		$('clear-filter').className = active ? '' : 'hidden';
 	}
 
-	function applyServerPollDefault() {
-		var saved = null;
+	function loadServerUi() {
+		xhr('GET', API + 'ui', null, function (status, data) {
+			var saved = null;
+			if (status === 200 && data && data.ok && data.data) {
+				try { saved = JSON.parse(data.data); } catch (e) { saved = null; }
+			}
+			if (!saved) {
+				applyServerPollDefault();
+				return;
+			}
+			var k;
+			for (k in saved) {
+				if (saved.hasOwnProperty(k)) { state.ui[k] = saved[k]; }
+			}
+			saveUiLocal();
+			applyTheme();
+			fillUiForm();
+			markActiveFilter();
+			setPoll();
+			render();
+		}, { quiet: true });
+	}
+
+	function applyServerPollDefault() {		var saved = null;
 		try { saved = window.localStorage.getItem('anget.ui'); } catch (e) { saved = null; }
 		if (saved) { return; }
 		xhr('GET', API + 'config', null, function (status, data) {
@@ -1163,7 +1286,8 @@
 			saveToken(state.token);
 		}
 		applyTheme();
-		applyServerPollDefault();
+		loadServerUi();
+		updateStorageStatus();
 		fillUiForm();
 		markActiveFilter();
 		$('search').value = state.ui.q || '';
