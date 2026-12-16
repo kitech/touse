@@ -299,13 +299,7 @@ pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
 // unique_out_locked picks a free file name; the caller must hold m.mu.
 fn (m &TaskManager) unique_out_locked(dir string, name string) string {
 	mut out := if name == '' { 'download' } else { name }
-	mut base := out
-	mut ext := ''
-	dot := out.last_index_u8(`.`)
-	if dot > 0 {
-		base = out[..dot]
-		ext = out[dot..]
-	}
+	base, ext := split_name_ext(out)
 	mut i := 1
 	for {
 		full := os.join_path(dir, out)

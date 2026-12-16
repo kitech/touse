@@ -281,3 +281,36 @@ fn test_bandwidth_limiter() {
 	l.set_limit(0)
 	assert l.consume(1000000) == 0
 }
+
+fn test_split_name_ext() {
+	cases := [
+		['opencode-linux-x64-2.5.1.tar.gz', 'opencode-linux-x64-2.5.1', '.tar.gz'],
+		['data.tar.xz', 'data', '.tar.xz'],
+		['backup.7z.001', 'backup', '.7z.001'],
+		['video.mp4', 'video', '.mp4'],
+		['README', 'README', ''],
+	]
+	for c in cases {
+		stem, ext := split_name_ext(c[0])
+		assert stem == c[1]
+		assert ext == c[2]
+	}
+}
+
+fn test_add_unique_out_compound() {
+	d := temp_dir_for('compound')
+	m := new_task_manager(d)
+	m.add(AddTaskOptions{
+		urls:    ['http://example.com/a']
+		out:     'opencode-linux-x64-2.5.1.tar.gz'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	t2 := m.add(AddTaskOptions{
+		urls:    ['http://example.com/b']
+		out:     'opencode-linux-x64-2.5.1.tar.gz'
+		dir:     d
+		backend: 'libcurl'
+	}) or { panic(err) }
+	assert t2.out == 'opencode-linux-x64-2.5.1 (1).tar.gz'
+}

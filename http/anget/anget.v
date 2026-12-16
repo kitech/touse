@@ -316,18 +316,56 @@ pub fn filename_from_url(u string) string {
 	return safe_filename(s)
 }
 
+// compound_exts are archive suffixes that must stay together when a
+// duplicate suffix like (1) is inserted into a file name.
+const compound_exts = [
+	'.tar.gz',
+	'.tar.bz2',
+	'.tar.xz',
+	'.tar.zst',
+	'.tar.lz',
+	'.tar.lzma',
+	'.tar.z',
+]
+
+// split_name_ext separates a name into stem and extension, treating compound
+// archive extensions and numeric multi-volume suffixes as one extension.
+pub fn split_name_ext(name string) (string, string) {
+	low := name.to_lower()
+	for ce in compound_exts {
+		if low.ends_with(ce) {
+			return name[..name.len - ce.len], name[name.len - ce.len..]
+		}
+	}
+	dot := name.last_index_u8(`.`)
+	if dot > 0 {
+		ext := name[dot + 1..]
+		// 多卷压缩：file.7z.001 → 扩展名 .7z.001
+		if ext.len == 3 && is_digits(ext) {
+			mut start := -1
+			mut i := dot - 1
+			for i >= 0 {
+				if name[i] == `.` {
+					start = i
+					break
+				}
+				i--
+			}
+			if start > 0 {
+				return name[..start], name[start..]
+			}
+		}
+		return name[..dot], name[dot..]
+	}
+	return name, ''
+}
+
 // unique_out appends (1), (2), ... until dir/name does not exist.
 pub fn unique_out(dir string, name string) string {
 	if !os.exists(os.join_path(dir, name)) {
 		return name
 	}
-	mut base := name
-	mut ext := ''
-	dot := name.last_index_u8(`.`)
-	if dot > 0 {
-		base = name[..dot]
-		ext = name[dot..]
-	}
+	base, ext := split_name_ext(name)
 	mut i := 1
 	mut cand := name
 	for {
