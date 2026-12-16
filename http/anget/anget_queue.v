@@ -16,6 +16,13 @@ pub mut:
 	auto_retry      bool
 	retry_max       int = 3
 	retry_wait      int = 5
+	ytdlp_path          string
+	ytdlp_format        string
+	ytdlp_extra_args    string
+	ytdlp_cookies       string
+	ytdlp_playlist      bool
+	ytdlp_external      string
+	ytdlp_external_args string
 }
 
 // Scheduler starts waiting tasks, bounded by max_running.
@@ -94,14 +101,21 @@ pub fn (s &Scheduler) kick() {
 }
 
 fn run_task(mgr &TaskManager, sched &Scheduler, id string, opts DownloadOptions) {
-	match opts.backend {
+	t0 := mgr.get(id) or {
+		sched.done()
+		return
+	}
+	// 任务可以单独指定后端，否则用服务端默认值。
+	backend := if t0.backend != '' { t0.backend } else { opts.backend }
+	match backend {
 		'libcurl' { libcurl_run(mgr, id, opts) }
 		'aria2' { aria2_run(mgr, sched.aria2, id, opts) }
-		else { mgr.mark_error(id, 'unknown backend: ${opts.backend}') }
+		'ytdlp' { ytdlp_run(mgr, id, opts) }
+		else { mgr.mark_error(id, 'unknown backend: ${backend}') }
 	}
 	if opts.auto_retry {
 		if t := mgr.get(id) {
-			if t.status == status_error && !t.deleted && !t.cancel_requested {
+			if t.status == status_error && !t.deleted && !t.cancel_requested && t.error.retryable {
 				limit := if t.max_tries > 0 { t.max_tries } else { opts.retry_max }
 				if t.tries < limit {
 					mgr.append_log(id, 'auto retry in ${opts.retry_wait}s (${t.tries}/${limit})')

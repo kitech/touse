@@ -24,6 +24,7 @@ pub mut:
 	url         string
 	http_status int
 	at          i64
+	retryable   bool = true
 }
 
 // TaskFile is one file of a multi-file download.
@@ -60,6 +61,8 @@ pub mut:
 	max_speed      i64
 	max_tries      int
 	tries          int
+	format         string
+	title          string
 	etag           string
 	last_modified  string
 	error          TaskError
@@ -101,6 +104,8 @@ pub mut:
 	max_speed     i64
 	tries         int
 	max_tries     int
+	format        string
+	title         string
 	error         TaskError
 	created       i64
 	started       i64
@@ -132,6 +137,8 @@ fn (t &Task) view() TaskView {
 		max_speed:     t.max_speed
 		tries:         t.tries
 		max_tries:     t.max_tries
+		format:        t.format
+		title:         t.title
 		error:         t.error
 		created:       t.created
 		started:       t.started
@@ -176,6 +183,7 @@ pub mut:
 	headers   []string
 	max_speed i64
 	max_tries int
+	format    string
 	pause     bool
 }
 
@@ -277,6 +285,7 @@ pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
 		headers:     opts.headers
 		max_speed:   opts.max_speed
 		max_tries:   opts.max_tries
+		format:      opts.format
 		created:     now
 		updated_rev: m.rev
 	}
@@ -535,6 +544,33 @@ pub fn (m &TaskManager) set_connections(id string, n int) {
 	}
 	if mut t := m.tasks[id] {
 		t.connections = n
+		m.tasks[id] = t
+	}
+}
+
+pub fn (m &TaskManager) set_meta(id string, title string, filepath string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		if title != '' {
+			t.title = title
+		}
+		if filepath != '' {
+			t.out = os.base(filepath)
+		}
+		m.tasks[id] = t
+	}
+}
+
+pub fn (m &TaskManager) set_phase(id string, phase string) {
+	m.mu.lock()
+	defer {
+		m.mu.unlock()
+	}
+	if mut t := m.tasks[id] {
+		t.phase = phase
 		m.tasks[id] = t
 	}
 }

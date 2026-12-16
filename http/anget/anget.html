@@ -44,7 +44,10 @@
           <option value="">默认</option>
           <option value="libcurl">libcurl</option>
           <option value="aria2">aria2</option>
+          <option value="ytdlp">yt-dlp</option>
         </select>
+        <label for="add-format">格式</label>
+        <input type="text" id="add-format" size="16" placeholder="yt-dlp 格式，留空=默认" title="例如 bv*+ba/b">
         <button type="submit" id="add-submit">添加任务</button>
       </div>
     </form>
@@ -82,6 +85,18 @@
         <div class="field-row"><label for="cfg-retrymax">重试次数/间隔</label>
           <input type="text" id="cfg-retrymax" size="4"> 次
           <input type="text" id="cfg-retrywait" size="4"> 秒</div>
+        <div class="field-row"><label for="cfg-ytdlp-path">yt-dlp 路径</label>
+          <input type="text" id="cfg-ytdlp-path" size="30"></div>
+        <div class="field-row"><label for="cfg-ytdlp-format">yt-dlp 格式</label>
+          <input type="text" id="cfg-ytdlp-format" size="20"></div>
+        <div class="field-row"><label for="cfg-ytdlp-cookies">cookies 文件</label>
+          <input type="text" id="cfg-ytdlp-cookies" size="30"></div>
+        <div class="field-row"><label for="cfg-ytdlp-extra">额外参数</label>
+          <input type="text" id="cfg-ytdlp-extra" size="30"></div>
+        <div class="field-row"><label for="cfg-ytdlp-playlist">播放列表</label>
+          <input type="checkbox" id="cfg-ytdlp-playlist"></div>
+        <div class="field-row"><label for="cfg-ytdlp-external">外部下载器</label>
+          <select id="cfg-ytdlp-external"><option value="">原生</option><option value="aria2c">aria2c</option></select></div>
         <div class="field-row"><button type="submit">保存服务器设置</button></div>
       </form>
       <div id="config-msg" class="msg hidden"></div>

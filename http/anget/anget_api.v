@@ -269,6 +269,7 @@ pub mut:
 	headers   []string
 	max_speed string
 	max_tries int
+	format    string
 	pause     bool
 	force     bool
 }
@@ -387,6 +388,15 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 					}
 				}
 				list << arinfo
+				conf := a.config.get()
+				ytdlp := os.find_abs_path_of_executable(conf.ytdlp_path) or { '' }
+				ffmpeg := os.find_abs_path_of_executable('ffmpeg') or { '' }
+				ffmpeg_state := if ffmpeg != '' { 'yes' } else { 'no' }
+				list << BackendInfo{
+					id:        'ytdlp'
+					available: ytdlp != ''
+					detail:    if ytdlp != '' { '${ytdlp} · ffmpeg: ${ffmpeg_state}' } else { 'yt-dlp not in PATH' }
+				}
 				res.json(BackendsEnvelope{
 					data: list
 					rev:  rev
@@ -514,7 +524,9 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			'user_agent', 'proxy', 'connect_timeout', 'allow_cors', 'ui_poll_default',
 			'aria2_path', 'split', 'max_connection_per_server', 'min_split_size',
 			'block_private_hosts', 'max_tasks', 'max_urls', 'discard_partial',
-			'auto_retry', 'retry_max', 'retry_wait'] {
+			'auto_retry', 'retry_max', 'retry_wait',
+			'ytdlp_path', 'ytdlp_format', 'ytdlp_extra_args', 'ytdlp_cookies',
+			'ytdlp_playlist', 'ytdlp_external', 'ytdlp_external_args'] {
 			vals := jp.all(key)
 			if vals.len > 0 {
 				patch[key] = vals
@@ -536,6 +548,13 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			auto_retry:      conf.auto_retry
 			retry_max:       conf.retry_max
 			retry_wait:      conf.retry_wait
+			ytdlp_path:          conf.ytdlp_path
+			ytdlp_format:        conf.ytdlp_format
+			ytdlp_extra_args:    conf.ytdlp_extra_args
+			ytdlp_cookies:       conf.ytdlp_cookies
+			ytdlp_playlist:      conf.ytdlp_playlist
+			ytdlp_external:      conf.ytdlp_external
+			ytdlp_external_args: conf.ytdlp_external_args
 		})
 		if conf.backend == 'aria2' {
 			a.ensure_aria2()
@@ -839,6 +858,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut headers := p.all('header')
 	mut max_speed := p.first('max_speed')
 	mut max_tries := p.first('max_tries').int()
+	mut format := p.first('format')
 	mut pause := p.first('pause') in ['1', 'true']
 	mut force := p.first('force') in ['1', 'true']
 	ct := req.header('content-type') or { '' }
@@ -869,6 +889,9 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		}
 		if jr.max_tries > 0 {
 			max_tries = jr.max_tries
+		}
+		if jr.format != '' {
+			format = jr.format
 		}
 		pause = pause || jr.pause
 		force = force || jr.force
@@ -925,6 +948,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		headers:   headers
 		max_speed: parse_size(max_speed)
 		max_tries: max_tries
+		format:    format
 		pause:     pause
 	}) or {
 		if err.msg().contains('task limit') {

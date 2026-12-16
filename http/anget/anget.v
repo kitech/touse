@@ -79,6 +79,13 @@ pub fn new(opts Options) !&App {
 		auto_retry:      conf.auto_retry
 		retry_max:       conf.retry_max
 		retry_wait:      conf.retry_wait
+		ytdlp_path:          conf.ytdlp_path
+		ytdlp_format:        conf.ytdlp_format
+		ytdlp_extra_args:    conf.ytdlp_extra_args
+		ytdlp_cookies:       conf.ytdlp_cookies
+		ytdlp_playlist:      conf.ytdlp_playlist
+		ytdlp_external:      conf.ytdlp_external
+		ytdlp_external_args: conf.ytdlp_external_args
 	}
 	maxc := if opts.max_concurrent > 0 { opts.max_concurrent } else { conf.max_concurrent }
 	sched := new_scheduler(mgr, dl, maxc)

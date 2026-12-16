@@ -606,7 +606,7 @@
 	}
 
 	function submitTask(force) {
-		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, backend: $('add-backend').value, force: force ? '1' : '' });
+		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, backend: $('add-backend').value, format: $('add-format').value, force: force ? '1' : '' });
 		$('add-submit').disabled = true;
 		xhr('POST', API + 'tasks', body, function (status, data, raw) {
 			$('add-submit').disabled = false;
@@ -746,6 +746,8 @@
 		addDetailRow(tbl, 'ID / 后端', t.id + ' / ' + t.backend + (t.gid !== '' ? ' / ' + t.gid : ''));
 		addDetailRow(tbl, '状态', (t.deleted ? '已删除' : statusText(t.status)) + ' (' + t.phase + ')');
 		addDetailRow(tbl, 'URL', t.urls.join('  '));
+		addDetailRow(tbl, '标题', t.title || '-');
+		addDetailRow(tbl, '格式', t.format || '默认');
 		addDetailRow(tbl, '目录 / 文件', t.dir + ' / ' + t.out);
 		addDetailRow(tbl, '大小', taskSizeText(t) + ' (' + percent(t) + '%)');
 		addDetailRow(tbl, '速度 / 平均 / 剩余', fmtSpeed(t.speed) + ' / ' + fmtSpeed(t.avg_speed) + ' / ' + fmtEta(t.eta));
@@ -916,6 +918,12 @@
 			$('cfg-autoretry').checked = !!c.auto_retry;
 			$('cfg-retrymax').value = String(c.retry_max);
 			$('cfg-retrywait').value = String(c.retry_wait);
+			$('cfg-ytdlp-path').value = c.ytdlp_path;
+			$('cfg-ytdlp-format').value = c.ytdlp_format;
+			$('cfg-ytdlp-cookies').value = c.ytdlp_cookies;
+			$('cfg-ytdlp-extra').value = c.ytdlp_extra_args;
+			$('cfg-ytdlp-playlist').checked = !!c.ytdlp_playlist;
+			$('cfg-ytdlp-external').value = c.ytdlp_external;
 		}, { label: '读取配置' });
 	}
 
@@ -1130,7 +1138,13 @@
 				discard_partial: $('cfg-discard').checked ? 'true' : 'false',
 				auto_retry: $('cfg-autoretry').checked ? 'true' : 'false',
 				retry_max: $('cfg-retrymax').value,
-				retry_wait: $('cfg-retrywait').value
+				retry_wait: $('cfg-retrywait').value,
+				ytdlp_path: $('cfg-ytdlp-path').value,
+				ytdlp_format: $('cfg-ytdlp-format').value,
+				ytdlp_cookies: $('cfg-ytdlp-cookies').value,
+				ytdlp_extra_args: $('cfg-ytdlp-extra').value,
+				ytdlp_playlist: $('cfg-ytdlp-playlist').checked ? 'true' : 'false',
+				ytdlp_external: $('cfg-ytdlp-external').value
 			});
 			xhr('POST', API + 'config', body, function (status, data, raw) {
 				if (status === 200 && data && data.ok) {

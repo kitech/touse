@@ -27,6 +27,13 @@ pub mut:
 	auto_retry       bool
 	retry_max        int = 3
 	retry_wait       int = 5
+	ytdlp_path          string = 'yt-dlp'
+	ytdlp_format        string = 'bv*+ba/b'
+	ytdlp_extra_args    string
+	ytdlp_cookies       string
+	ytdlp_playlist      bool
+	ytdlp_external      string
+	ytdlp_external_args string = '-x16 -s16 -k1M'
 }
 
 // ConfigPatchResult reports what a config update changed.
@@ -115,6 +122,19 @@ pub fn (c &ConfigStore) load() ! {
 	}
 	if cfg.retry_wait > 0 {
 		next.retry_wait = cfg.retry_wait
+	}
+	if cfg.ytdlp_path != '' {
+		next.ytdlp_path = cfg.ytdlp_path
+	}
+	if cfg.ytdlp_format != '' {
+		next.ytdlp_format = cfg.ytdlp_format
+	}
+	next.ytdlp_extra_args = cfg.ytdlp_extra_args
+	next.ytdlp_cookies = cfg.ytdlp_cookies
+	next.ytdlp_playlist = cfg.ytdlp_playlist
+	next.ytdlp_external = cfg.ytdlp_external
+	if cfg.ytdlp_external_args != '' {
+		next.ytdlp_external_args = cfg.ytdlp_external_args
 	}
 	if next.max_concurrent < 1 {
 		next.max_concurrent = 1
@@ -262,6 +282,36 @@ pub fn (c &ConfigStore) update(patch map[string][]string) ConfigPatchResult {
 					next.retry_wait = n
 					result.applied << key
 				}
+			}
+			'ytdlp_path' {
+				if value != '' {
+					next.ytdlp_path = value
+					result.applied << key
+				}
+			}
+			'ytdlp_format' {
+				next.ytdlp_format = value
+				result.applied << key
+			}
+			'ytdlp_extra_args' {
+				next.ytdlp_extra_args = value
+				result.applied << key
+			}
+			'ytdlp_cookies' {
+				next.ytdlp_cookies = value
+				result.applied << key
+			}
+			'ytdlp_playlist' {
+				next.ytdlp_playlist = value in ['1', 'true', 'yes', 'on']
+				result.applied << key
+			}
+			'ytdlp_external' {
+				next.ytdlp_external = value
+				result.applied << key
+			}
+			'ytdlp_external_args' {
+				next.ytdlp_external_args = value
+				result.applied << key
 			}
 			else {}
 		}
