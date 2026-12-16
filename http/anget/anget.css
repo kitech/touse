@@ -170,6 +170,43 @@ a:focus, button:focus, input:focus, select:focus { outline: 2px solid #4ea1ff; o
 .theme-dark #tasks .sort-arrow { color: #4ea1ff; }
 .theme-light #tasks .sort-arrow { color: #1a73e8; }
 
+/* ---- mobile / narrow screens ---- */
+@media screen and (max-width: 760px) {
+	#wrap { padding: 6px 6px 16px 6px; }
+	body { font-size: 14px; }
+	/* iOS 聚焦表单时不会自动放大：控件字号至少 16px */
+	input[type=text], select, textarea { font-size: 16px; }
+
+	#header .title { display: block; }
+	#header .stats { display: block; margin: 4px 0 0 0; white-space: normal; }
+	#header .header-actions { float: none; margin-top: 4px; }
+	#header .header-actions a { margin: 0 12px 0 0; }
+
+	#add .field-row label { display: block; width: auto; margin-bottom: 2px; }
+	#add .field-row input { width: 100%; max-width: 100%; margin: 0 0 6px 0; box-sizing: border-box; }
+	#add .field-row button { min-height: 32px; }
+
+	#filter .toolbar-right { float: none; margin-top: 6px; }
+	#filter input, #filter select { margin: 4px 6px 0 0; }
+	#search { width: 60%; }
+
+	#batch button, .toolbar button, .col-actions button { min-height: 32px; padding: 4px 8px; }
+	#tasks { min-width: 720px; }
+	.progress { width: 110px; }
+	.detail-table th { width: auto; display: block; }
+	.detail-table td { display: block; }
+	#footer .footer-right { float: none; display: block; margin-top: 4px; }
+	.settings-block .field-row label { display: block; width: auto; }
+	.settings-block .field-row input, .settings-block .field-row select { max-width: 100%; }
+	.msg-bar { font-size: 13px; }
+}
+
+@media screen and (max-width: 480px) {
+	#tasks th.col-size, #tasks td.col-size,
+	#tasks th.col-eta, #tasks td.col-eta { display: none; }
+	#search { width: 100%; }
+}
+
 /* ---- request loading ---- */
 .loading { margin-left: 10px; font-size: 11px; }
 .theme-dark .loading { color: #e0a030; }

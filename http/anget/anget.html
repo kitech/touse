@@ -2,6 +2,7 @@
 <html>
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>anget</title>
 <link rel="stylesheet" type="text/css" href="anget.css">
 </head>
@@ -38,6 +39,12 @@
         <input type="text" id="add-speed" size="8" placeholder="留空=不限" title="如 500K、2M">
         <label for="add-tries">重试</label>
         <input type="text" id="add-tries" size="4" placeholder="默认" title="留空使用全局重试次数">
+        <label for="add-backend">后端</label>
+        <select id="add-backend">
+          <option value="">默认</option>
+          <option value="libcurl">libcurl</option>
+          <option value="aria2">aria2</option>
+        </select>
         <button type="submit" id="add-submit">添加任务</button>
       </div>
     </form>

@@ -88,6 +88,10 @@
 		}, 800);
 	}
 
+	function hasSavedUi() {
+		try { return window.localStorage.getItem('anget.ui') !== null; } catch (e) { return false; }
+	}
+
 	function saveUiNow(cb) {
 		if (uiSaveTimer) {
 			window.clearTimeout(uiSaveTimer);
@@ -602,7 +606,7 @@
 	}
 
 	function submitTask(force) {
-		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, force: force ? '1' : '' });
+		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, backend: $('add-backend').value, force: force ? '1' : '' });
 		$('add-submit').disabled = true;
 		xhr('POST', API + 'tasks', body, function (status, data, raw) {
 			$('add-submit').disabled = false;
@@ -1335,6 +1339,10 @@
 		if (tm) {
 			state.token = decodeURIComponent(tm[1]);
 			saveToken(state.token);
+		}
+		// 首次访问的窄屏设备默认用简单视图（服务端/本地已有设置时不覆盖）。
+		if (!hasSavedUi() && window.innerWidth < 760) {
+			state.ui.view_mode = 'simple';
 		}
 		applyTheme();
 		loadServerUi();
