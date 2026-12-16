@@ -9,6 +9,7 @@
 ## 新增 API
 
 - `pid_exists(pid int) bool`
+- `set_exit_withp(p os.Process) !`：当前进程退出（含 SIGKILL）时终止 p 代表的子进程；非 Windows 通过独立 watcher 实现
 - `process_name(pid int) !string`
 - `cmdline_list(pid int) ![]string`
 - `memory_info(pid int) !MemoryInfo`

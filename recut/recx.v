@@ -175,7 +175,9 @@ pub fn (db DB) save(filename string) ! {
     
     wrs := Writer.new(cfile)
     defer { wrs.destroy() }
-    wrs.write_db(db) !
+    wrs.write_db(db) or {
+        return error('${filename}: ${err.str()}')
+    }
 }
 
 pub fn DB.from[T](src T) ! DB {
@@ -195,12 +197,12 @@ pub fn DB.from_file(filename string) ! DB {
     cfile := struct_field_get(fp, "cfile", &C.FILE(nil))
     
     prs := Parser.new(cfile, filename)
-    db := prs.db() !
+    db := prs.db_at(filename) !
     return db
 }
 pub fn DB.from_string(s string) ! DB {
     prs := Parser.new_str(s, @FILE_LINE)
-    db := prs.db() !
+    db := prs.db_at('<string>') !
     return db
 }
 pub fn DB.from_reader(r io.Reader) ! DB {

@@ -562,9 +562,12 @@ pub fn Parser.new_str(buf string, source string) Parser {
 pub fn (prs Parser) destroy() { rec_parser_destroy(prs.vptr()) }
 pub fn (prs Parser) reset() { rec_parser_reset(prs.vptr()) }
 pub fn (prs Parser) error() bool { return rec_parser_error(prs.vptr()).bool }
+pub fn (prs Parser) perror_with(source string)  {
+    rec_parser_perror(prs.vptr(), source.str.cptr())
+}
 pub fn (prs Parser) perror()  {
     caller_names := xdl.get_caller_names(true)
-    rec_parser_perror(prs.vptr(), '${@FILE_LINE} <= ${caller_names[1]}'.str.cptr())
+    prs.perror_with('${@FILE_LINE} <= ${caller_names[1]}')
 }
 
 pub fn Parser.record_str(str string) !Record {
@@ -580,6 +583,16 @@ pub fn (prs Parser) record() !Record {
     uv := rec_parse_record(prs.vptr(), voidptr(&rec))
     if !uv.bool { return error("${@FILE_LINE}: ${@STRUCT}.${@FN} error") }
     return rec
+}
+pub fn (prs Parser) db_at(source string) !DB {
+    db := DB(nil)
+    uv := rec_parse_db(prs.vptr(), voidptr(&db))
+    if !uv.bool {
+        prs.perror_with(source)
+        pos := rec_parser_tell(prs.vptr())
+        return error('${source}: parse error at position ${pos}')
+    }
+    return db
 }
 pub fn (prs Parser) db() !DB {
     db := DB(nil)
