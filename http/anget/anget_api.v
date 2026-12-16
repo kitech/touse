@@ -405,6 +405,7 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 			}
 			'capabilities' {
 				conf := a.config.get()
+				ytdlp_avail := (os.find_abs_path_of_executable(conf.ytdlp_path) or { '' }) != ''
 				res.json(CapabilitiesEnvelope{
 					data: CapabilitiesData{
 						max_tasks:           conf.max_tasks
@@ -426,6 +427,14 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 								pause:            true
 								rate_limit:       true
 								multi_connection: true
+							},
+							BackendCapability{
+								id:               'ytdlp'
+								available:        ytdlp_avail
+								resume:           true
+								pause:            true
+								rate_limit:       true
+								multi_connection: false
 							},
 						]
 					}
@@ -853,7 +862,6 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut urls := p.all('url')
 	mut out := p.first('out')
-	mut dir_req := p.first('dir')
 	mut backend := p.first('backend')
 	mut headers := p.all('header')
 	mut max_speed := p.first('max_speed')
@@ -875,7 +883,8 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 			out = jr.out
 		}
 		if jr.dir != '' {
-			dir_req = jr.dir
+			api_error(mut res, 400, 'bad_request', 'per-task dir is not supported; set download_dir in /config', a.manager.current_rev())
+			return
 		}
 		if jr.backend != '' {
 			backend = jr.backend
@@ -931,7 +940,11 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 			}
 		}
 	}
-	dir := resolve_download_dir(conf.download_dir, dir_req) or {
+	if p.first('dir') != '' {
+		api_error(mut res, 400, 'bad_request', 'per-task dir is not supported; set download_dir in /config', a.manager.current_rev())
+		return
+	}
+	dir := resolve_download_dir(conf.download_dir, '') or {
 		api_error(mut res, 400, 'bad_request', err.msg(), a.manager.current_rev())
 		return
 	}
@@ -940,11 +953,15 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		return
 	}
 	name := if out != '' { safe_filename(out) } else { filename_from_url(valid[0]) }
+	task_backend := if backend != '' { backend } else { conf.backend }
+	if task_backend == 'aria2' {
+		a.ensure_aria2()
+	}
 	task := a.manager.add(AddTaskOptions{
 		urls:      valid
 		out:       name
 		dir:       dir
-		backend:   if backend != '' { backend } else { conf.backend }
+		backend:   task_backend
 		headers:   headers
 		max_speed: parse_size(max_speed)
 		max_tries: max_tries

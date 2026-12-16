@@ -606,7 +606,7 @@
 	}
 
 	function submitTask(force) {
-		var body = enc({ url: $('add-url').value, dir: $('add-dir').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, backend: $('add-backend').value, format: $('add-format').value, force: force ? '1' : '' });
+		var body = enc({ url: $('add-url').value, out: $('add-out').value, max_speed: $('add-speed').value, max_tries: $('add-tries').value, backend: $('add-backend').value, format: $('add-format').value, force: force ? '1' : '' });
 		$('add-submit').disabled = true;
 		xhr('POST', API + 'tasks', body, function (status, data, raw) {
 			$('add-submit').disabled = false;
@@ -949,36 +949,6 @@
 				return;
 			}
 			$('add-out').value = urlFilename(u);
-		};
-
-		$('dir-browse').onclick = function () {
-			xhr('GET', API + 'dirs?' + enc({ path: $('add-dir').value }), null, function (status, data, raw) {
-				var sel = $('dir-list');
-				sel.innerHTML = '';
-				if (status !== 200 || !data || !data.ok) {
-					showMsg(taskErrorText(status, data, raw), true);
-					return;
-				}
-				if (data.data.parent) {
-					var up = document.createElement('option');
-					up.value = data.data.parent;
-					up.appendChild(document.createTextNode('..'));
-					sel.appendChild(up);
-				}
-				var list = data.data.dirs;
-				var j;
-				for (j = 0; j < list.length; j++) {
-					var o = document.createElement('option');
-					o.value = list[j].path;
-					o.appendChild(document.createTextNode(list[j].name));
-					sel.appendChild(o);
-				}
-				sel.className = '';
-			}, { label: '读取目录' });
-		};
-		$('dir-list').onchange = function () {
-			$('add-dir').value = this.value;
-			this.className = 'hidden';
 		};
 
 		$('refresh').onclick = function () { fetchTasks(false); };

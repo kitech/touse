@@ -448,6 +448,10 @@ pub fn (m &TaskManager) reset_for_resubmit(id string) {
 		t.pause_requested = false
 		t.cancel_requested = false
 		t.error = TaskError{}
+		t.started = 0
+		t.finished = 0
+		t.speed = 0
+		t.eta = 0
 		m.rev++
 		t.updated_rev = m.rev
 		m.tasks[id] = t
@@ -664,6 +668,8 @@ pub fn (m &TaskManager) mark_waiting(id string) {
 		t.status = status_waiting
 		t.phase = 'queued'
 		t.speed = 0
+		t.eta = 0
+		t.finished = 0
 		m.rev++
 		t.updated_rev = m.rev
 		m.tasks[id] = t
@@ -790,6 +796,9 @@ pub fn (m &TaskManager) resume(id string) ! {
 		t.pause_requested = false
 		t.cancel_requested = false
 		t.error = TaskError{}
+		t.finished = 0
+		t.speed = 0
+		t.eta = 0
 		m.rev++
 		t.updated_rev = m.rev
 		m.tasks[id] = t

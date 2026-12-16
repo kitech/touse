@@ -11,6 +11,7 @@ mut:
 	last_err     string
 	base         i64
 	stream_total i64
+	last_done    i64
 }
 
 // ytdlp_run downloads one task with a yt-dlp child process.
@@ -22,6 +23,7 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	}
 	mgr.mark_running(id)
 	t = mgr.get(id) or { return }
+	mgr.set_resumable(id, true)
 	url := t.urls[0]
 	exe := os.find_abs_path_of_executable(opts.ytdlp_path) or {
 		mgr.mark_error_ex(id, TaskError{
@@ -38,8 +40,6 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		'--newline',
 		'--no-color',
 		'--no-warnings',
-		'--progress-delta',
-		'1',
 		'--progress-template',
 		'download:anget-p %(progress.downloaded_bytes)s %(progress.total_bytes)s %(progress.total_bytes_estimate)s %(progress.speed)s %(progress.eta)s',
 		'--print',
@@ -54,13 +54,17 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		args << '-f'
 		args << format
 	}
+	mut out_tmpl := '%(title)s.%(ext)s'
 	if t.out != '' {
-		args << '-o'
-		args << safe_filename(t.out)
-	} else {
-		args << '-o'
-		args << '%(title)s.%(ext)s'
+		out_tmpl = safe_filename(t.out)
+		if opts.ytdlp_playlist {
+			out_tmpl = '${out_tmpl}-%(playlist_index)s.%(ext)s'
+		}
+	} else if opts.ytdlp_playlist {
+		out_tmpl = '%(playlist_index)s-%(title)s.%(ext)s'
 	}
+	args << '-o'
+	args << out_tmpl
 	if opts.ytdlp_cookies != '' {
 		args << '--cookies'
 		args << opts.ytdlp_cookies
@@ -94,6 +98,7 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	mut p := os.new_process(exe)
 	p.set_args(args)
 	p.set_redirect_stdio()
+	p.use_pgroup = true
 	p.run()
 	if p.err != '' {
 		mgr.mark_error_ex(id, TaskError{
@@ -126,7 +131,7 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		}
 		cur := mgr.get(id) or { break }
 		if cur.cancel_requested || cur.pause_requested {
-			p.signal_term()
+			ytdlp_stop(mut p)
 			break
 		}
 		if !got {
@@ -142,6 +147,9 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 
 	cur := mgr.get(id) or { return }
 	if cur.cancel_requested {
+		if opts.discard_partial {
+			os.rm(os.join_path(cur.dir, cur.out + '.part')) or {}
+		}
 		mgr.mark_canceled(id)
 		return
 	}
@@ -161,9 +169,11 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		} else {
 			ecode, retryable = ytdlp_classify(st.last_err)
 		}
+		msg := if st.last_err != '' { st.last_err } else { 'yt-dlp exited with ${code}' }
+		mgr.append_log(id, 'yt-dlp: ${msg}')
 		mgr.mark_error_ex(id, TaskError{
 			code:      ecode
-			message:   if st.last_err != '' { st.last_err } else { 'yt-dlp exited with ${code}' }
+			message:   msg
 			backend:   'yt-dlp'
 			url:       url
 			at:        time.now().unix()
@@ -172,12 +182,36 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 		return
 	}
 	if st.files.len > 0 {
-		last := st.files[st.files.len - 1]
+		mut sum_done := i64(0)
+		mut sum_total := i64(0)
+		for f in st.files {
+			sum_done += f.done
+			sum_total += f.total
+		}
 		mgr.set_files(id, st.files.clone())
-		mgr.update_from_backend(id, last.done, last.total, 0)
+		mgr.update_from_backend(id, sum_done, sum_total, 0)
 	}
 	mgr.append_log(id, 'yt-dlp: complete')
 	mgr.mark_complete(id)
+}
+
+// ytdlp_stop terminates the whole process group, escalating to SIGKILL.
+fn ytdlp_stop(mut p os.Process) {
+	if !p.is_alive() {
+		return
+	}
+	if C.kill(-p.pid, 15) != 0 {
+		p.signal_term()
+	}
+	for _ in 0 .. 30 {
+		if !p.is_alive() {
+			return
+		}
+		time.sleep(100 * time.millisecond)
+	}
+	if C.kill(-p.pid, 9) != 0 {
+		p.signal_kill()
+	}
 }
 
 fn ytdlp_lines(mgr &TaskManager, id string, buf string, mut st YtdlpState) string {
@@ -223,7 +257,12 @@ fn ytdlp_handle_line(mgr &TaskManager, id string, line string, mut st YtdlpState
 				st.stream_total = total
 			}
 			overall := if st.stream_total > 0 { st.base + st.stream_total } else { i64(0) }
-			mgr.progress(id, st.base + done, overall)
+			mut cur_done := st.base + done
+			if cur_done < st.last_done {
+				cur_done = st.last_done
+			}
+			st.last_done = cur_done
+			mgr.progress(id, cur_done, overall)
 		}
 		return
 	}
@@ -233,6 +272,7 @@ fn ytdlp_handle_line(mgr &TaskManager, id string, line string, mut st YtdlpState
 			st.base += st.stream_total
 		}
 		st.stream_total = 0
+		mgr.set_phase(id, 'downloading')
 		return
 	}
 	if line.contains('has already been downloaded') {
@@ -241,7 +281,7 @@ fn ytdlp_handle_line(mgr &TaskManager, id string, line string, mut st YtdlpState
 		return
 	}
 	if line.starts_with('anget-title:') {
-		mgr.set_meta(id, line[12..], '')
+		mgr.set_meta(id, line[12..].replace('\r', ' ').replace('\n', ' '), '')
 		return
 	}
 	if line.starts_with('anget-file:') {
