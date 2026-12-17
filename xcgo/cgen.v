@@ -3,8 +3,7 @@ module main
 import os
 import strings
 
-fn c_type(ir &Ir, id string) string {
-	t := ir_type(ir, id) or { return 'void*' }
+fn c_type(ir &Ir, id string) string {	t := ir_type(ir, id) or { return 'void*' }
 	match t.kind {
 		'base' {
 			return if t.name != '' { t.name } else { 'int' }
@@ -42,6 +41,35 @@ fn c_type(ir &Ir, id string) string {
 	}
 }
 
+// c_decl builds a full C declarator, so function pointers keep their name
+// inside the parentheses: int (*cb)(int).
+fn c_decl(ir &Ir, id string, name string) string {
+	t := ir_type(ir, id) or { return 'void* ${name}' }
+	match t.kind {
+		'function' {
+			mut params := []string{}
+			for p in t.params {
+				params << c_type(ir, p.type_id)
+			}
+			ret := if is_void(ir, t.result) { 'void' } else { c_type(ir, t.result) }
+			return '${ret} (${name})(${params.join(', ')})'
+		}
+		'pointer' {
+			return c_decl(ir, t.base, '*${name}')
+		}
+		'array' {
+			n := if t.count >= 0 { t.count.str() } else { '' }
+			return c_decl(ir, t.elem, '${name}[${n}]')
+		}
+		'qualifier', 'typedef' {
+			return c_decl(ir, t.base, name)
+		}
+		else {
+			return '${c_type(ir, id)} ${name}'
+		}
+	}
+}
+
 // gen_c writes a C header plus a thin stub for every bound function.
 pub fn gen_c(ir &Ir, spec &InputSpec, opts GenOptions) ![]string {
 	out_dir := os.join_path(opts.out_dir, 'c')
@@ -68,10 +96,15 @@ pub fn gen_c(ir &Ir, spec &InputSpec, opts GenOptions) ![]string {
 		mut decls := []string{}
 		mut callargs := []string{}
 		for i, p in ft.params {
-			decls << '${c_type(ir, p.type_id)} p${i}'
+			decls << c_decl(ir, p.type_id, 'p${i}')
 			callargs << 'p${i}'
 		}
-		ret := if is_void(ir, ft.result) { 'void' } else { c_type(ir, ft.result) }
+		// 返回函数指针时 C 语法过于复杂，退化为 void* 并注释。
+		mut ret := if is_void(ir, ft.result) { 'void' } else { c_type(ir, ft.result) }
+		if is_fn_ptr(ir, ft.result) {
+			h.write_string('/* ${f.cname}: function pointer return mapped to void* */\n')
+			ret = 'void*'
+		}
 		h.write_string('${ret} xcgo_${f.cname}(${decls.join(', ')});\n')
 		c.write_string('${ret} xcgo_${f.cname}(${decls.join(', ')}) {\n')
 		call := '${f.cname}(${callargs.join(', ')})'

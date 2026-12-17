@@ -106,11 +106,18 @@ pub fn parse_predefined_macros(text string) map[string]MacroInfo {
 }
 
 pub fn (c &Compiler) compile_source(dir string, name string, source string) !ProbeRun {
+	return c.compile_with(dir, name, source, [])
+}
+
+pub fn (c &Compiler) compile_with(dir string, name string, source string, extra []string) !ProbeRun {
 	os.mkdir_all(dir)!
 	cfile := os.join_path(dir, '${name}.c')
 	obj := os.join_path(dir, '${name}.o')
 	os.write_file(cfile, source)!
 	mut args := c.args.clone()
+	for e in extra {
+		args << e
+	}
 	args << ['-o', obj, cfile]
 	mut p := os.new_process(c.path)
 	p.set_args(args)
@@ -124,5 +131,15 @@ pub fn (c &Compiler) compile_source(dir string, name string, source string) !Pro
 		obj:    obj
 		ok:     code == 0
 		stderr: err
+	}
+}
+
+// error_limit_flags stops clang/gcc from truncating the diagnostic list,
+// which would hide later probe failures.
+fn (c &Compiler) error_limit_flags() []string {
+	return match c.name {
+		'clang' { ['-ferror-limit=0'] }
+		'gcc' { ['-fmax-errors=0'] }
+		else { [] }
 	}
 }

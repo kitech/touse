@@ -69,25 +69,6 @@ fn go_type(ir &Ir, id string) string {
 	}
 }
 
-const go_keywords = [
-	'break', 'case', 'chan', 'const', 'continue', 'default', 'defer', 'else',
-	'fallthrough', 'for', 'func', 'go', 'goto', 'if', 'import', 'interface',
-	'map', 'package', 'range', 'return', 'select', 'struct', 'switch', 'type', 'var',
-]
-
-fn go_name(name string, what string) !string {
-	if name == '' {
-		return error('${what}: empty name')
-	}
-	if name in go_keywords {
-		return error('${what}: "${name}" is a Go keyword')
-	}
-	if !valid_ident(name) {
-		return error('${what}: "${name}" is not a valid Go identifier')
-	}
-	return name
-}
-
 // gen_go writes a cgo package with thin wrappers.
 pub fn gen_go(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 	if !valid_ident(opts.package_) {

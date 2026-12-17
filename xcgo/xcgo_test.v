@@ -3,6 +3,32 @@ module main
 import os
 import vcp.json
 
+fn test_expand_rsp() {
+	d := os.join_path(os.temp_dir(), 'xcgo-rsp-args-${os.getpid()}')
+	os.mkdir_all(d) or { panic(err) }
+	inner := os.join_path(d, 'inner.rsp')
+	outer := os.join_path(d, 'outer.rsp')
+	os.write_file(inner, '--package\ndemo\n') or { panic(err) }
+	os.write_file(outer, '# comment\n\n--symbol\nputs\n--rsp\n${inner}\n--lang\nv,c\n') or {
+		panic(err)
+	}
+	got := expand_rsp(['--out', 'x', '--rsp', outer, '--print-ir'], 0) or { panic(err) }
+	assert got == ['--out', 'x', '--symbol', 'puts', '--package', 'demo', '--lang', 'v,c',
+		'--print-ir']
+
+	if _ := expand_rsp(['--rsp', os.join_path(d, 'missing.rsp')], 0) {
+		assert false
+	}
+
+	loop := os.join_path(d, 'loop.rsp')
+	os.write_file(loop, '--rsp\n${loop}\n') or { panic(err) }
+	if _ := expand_rsp(['--rsp', loop], 0) {
+		assert false
+	} else {
+		assert err.msg().contains('too deep')
+	}
+}
+
 fn test_valid_ident() {
 	assert valid_ident('demo')
 	assert valid_ident('_x1')
@@ -24,6 +50,139 @@ fn test_ir_encode_keeps_abi_field_names() {
 	assert text.contains('"arch":"amd64"')
 	assert text.contains('"int":4')
 	assert text.contains('"ptr":8')
+}
+
+fn sample_ir() Ir {
+	return Ir{
+		abi:   Abi{
+			os:   'linux'
+			arch: 'amd64'
+		}
+		types: [
+			IrType{
+				id:       't1'
+				kind:     'base'
+				name:     'int'
+				size:     4
+				align:    4
+				encoding: 'signed'
+			},
+			IrType{
+				id:    't2'
+				kind:  'struct'
+				name:  'stat'
+				size:  144
+				align: 8
+			},
+			IrType{
+				id:     't3'
+				kind:   'function'
+				params: [
+					IrParam{
+						name:    'p0'
+						type_id: 't1'
+					},
+				]
+				result: 't1'
+			},
+		]
+		functions: [
+			IrFunction{
+				name:    'puts'
+				cname:   'puts'
+				type_id: 't3'
+			},
+		]
+		variables: [
+			IrVariable{
+				name:    'errno'
+				cname:   'errno'
+				type_id: 't1'
+			},
+		]
+		constants: [
+			IrConstant{
+				name:  'O_RDONLY'
+				kind:  'int'
+				value: '0'
+			},
+		]
+	}
+}
+
+fn test_build_ir_end_to_end() {
+	os.find_abs_path_of_executable('cc') or { return }
+	d := os.join_path(os.temp_dir(), 'xcgo-e2e-${os.getpid()}')
+	os.mkdir_all(d) or { panic(err) }
+	hdr := os.join_path(d, 'e2e.h')
+	os.write_file(hdr, 'struct e2e { int a; long b; };\nenum e2e_color { E2E_RED = 3 };\nextern int e2e_global;\n#define E2E_MAGIC 42\nint e2e_add(int x, int y);\n') or {
+		panic(err)
+	}
+	spec := InputSpec{
+		preamble: '#include "${hdr}"'
+		symbols:  ['struct e2e', 'e2e_add', 'e2e_global', 'E2E_MAGIC']
+		package:  'demo'
+	}
+	work := os.join_path(d, 'work')
+	ir := build_ir(spec, work, false) or { panic(err) }
+	assert ir.functions.len == 1
+	assert ir.functions[0].name == 'e2e_add'
+	assert ir.variables.len == 1
+	assert ir.variables[0].name == 'e2e_global'
+	assert ir.constants.len == 1
+	assert ir.constants[0].value == '42'
+	mut found := false
+	for t in ir.types {
+		if t.kind == 'struct' && t.name == 'e2e' {
+			found = true
+			assert t.size == 16
+		}
+	}
+	assert found
+}
+
+fn test_backends_output() {
+	d := os.join_path(os.temp_dir(), 'xcgo-gen-${os.getpid()}')
+	ir := sample_ir()
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+
+	vpath := gen_v(ir, spec, opts) or { panic(err) }
+	vtxt := os.read_file(vpath) or { panic(err) }
+	assert vtxt.contains('struct C.stat {')
+	assert vtxt.contains('fn C.puts(p0 int) int')
+	assert vtxt.contains('pub const O_RDONLY = 0')
+	// determinism
+	assert (os.read_file(gen_v(ir, spec, opts) or { panic(err) }) or { panic(err) }) == vtxt
+
+	cfiles := gen_c(ir, spec, opts) or { panic(err) }
+	ctxt := os.read_file(cfiles[1]) or { panic(err) }
+	assert ctxt.contains('int xcgo_puts(int p0)')
+
+	zpath := gen_zig(ir, spec, opts) or { panic(err) }
+	ztxt := os.read_file(zpath) or { panic(err) }
+	assert ztxt.contains('pub extern fn puts(p0: c_int) c_int;')
+
+	c3path := gen_c3(ir, spec, opts) or { panic(err) }
+	c3txt := os.read_file(c3path) or { panic(err) }
+	assert c3txt.contains('struct Stat {')
+	assert c3txt.contains('extern fn int puts(int p0);')
+}
+
+fn test_name_collision() {
+	mut names := NameSet{}
+	names.claim('foo', 'function') or { panic(err) }
+	if _ := names.claim('foo', 'type') {
+		assert false
+	} else {
+		assert err.msg().contains('name collision')
+	}
 }
 
 fn test_go_variable_accessors() {

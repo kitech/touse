@@ -71,21 +71,22 @@ fn is_void(ir &Ir, id string) bool {
 	return t.kind == 'base' && t.name == 'void'
 }
 
-// NameSet rejects two generated identifiers with the same name.
-pub struct NameSet {
-mut:
-	used map[string]string
+fn is_fn_ptr(ir &Ir, id string) bool {
+	t := ir_type(ir, id) or { return false }
+	match t.kind {
+		'function' {
+			return true
+		}
+		'pointer', 'typedef', 'qualifier' {
+			return is_fn_ptr(ir, t.base)
+		}
+		else {
+			return false
+		}
+	}
 }
 
-pub fn (mut s NameSet) claim(name string, what string) ! {
-	if name == '' {
-		return
-	}
-	if prev := s.used[name] {
-		return error('name collision: ${name} (${prev} and ${what})')
-	}
-	s.used[name] = what
-}
+
 
 fn is_include_line(line string) bool {
 	l := line.trim_space()

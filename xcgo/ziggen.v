@@ -79,21 +79,6 @@ fn zig_param_type(ir &Ir, id string) string {
 	return zig_type(ir, id)
 }
 
-fn zig_field_name(name string, idx int) string {	if name == '' {
-		return '_anon${idx}'
-	}
-	mut out := ''
-	for i in 0 .. name.len {
-		ch := name[i]
-		ok := (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95
-		out += if ok { name[i..i + 1] } else { '_' }
-	}
-	if out.len == 0 || (out[0] >= 48 && out[0] <= 57) {
-		out = 'f_' + out
-	}
-	return out
-}
-
 fn zig_aggregate(ir &Ir, t IrType, keyword string) string {
 	mut lines := []string{}
 	mut off := i64(0)

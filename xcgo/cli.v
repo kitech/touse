@@ -22,6 +22,7 @@ Options:
   --interactive             Ask for missing options
   --verbose                 Print probe details
   --quiet                   Only print errors
+  --rsp <file>              Read arguments from a file (one per line, # comments)
   --help, -h                Show this help
   --version                 Show the version'
 
@@ -45,7 +46,40 @@ fn cli_value(args []string, i int, name string) !string {
 	return args[i]
 }
 
-pub fn parse_cli(args []string) !CliOptions {
+// expand_rsp replaces `--rsp <file>` with the file's arguments, in place.
+// The file holds one argument per line; blank lines and # comments are ignored.
+fn expand_rsp(args []string, depth int) ![]string {
+	if depth > 8 {
+		return error('--rsp nesting too deep')
+	}
+	mut out := []string{}
+	mut i := 0
+	for i < args.len {
+		if args[i] == '--rsp' {
+			i++
+			if i >= args.len {
+				return error('--rsp needs a file')
+			}
+			text := os.read_file(args[i])!
+			mut file_args := []string{}
+			for line in text.split_into_lines() {
+				l := line.trim_space()
+				if l == '' || l.starts_with('#') {
+					continue
+				}
+				file_args << l
+			}
+			out << expand_rsp(file_args, depth + 1)!
+		} else {
+			out << args[i]
+		}
+		i++
+	}
+	return out
+}
+
+pub fn parse_cli(raw_args []string) !CliOptions {
+	args := expand_rsp(raw_args, 0)!
 	mut opts := CliOptions{
 		spec: default_spec()
 	}

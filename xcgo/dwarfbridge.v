@@ -32,8 +32,12 @@ pub fn build_ir(spec &InputSpec, workdir string, verbose bool) !Ir {
 
 	mut src := spec.full_preamble() + '\n'
 	for it in disc {
-		if it.kind == kind_type || it.kind == kind_decl {
+		if it.kind == kind_type {
 			src += '__typeof__(${it.symbol}) *__xcgo__${it.index};\n'
+		} else if it.kind == kind_decl {
+			// tcc cannot handle __typeof__ of a function; taking its address
+			// works for functions and variables alike.
+			src += '__typeof__(&(${it.symbol})) __xcgo__${it.index};\n'
 		} else if it.kind == kind_iconst {
 			src += 'enum { __xcgo_enum__${it.index} = ${it.symbol} } __xcgo_enumv__${it.index};\n'
 			src += 'static const long long __xcgo_cval__${it.index} = (long long)(${it.symbol});\n'

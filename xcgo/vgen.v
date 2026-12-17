@@ -3,26 +3,6 @@ module main
 import os
 import strings
 
-fn pascal_name(s string) string {
-	mut out := ''
-	mut up := true
-	for i in 0 .. s.len {
-		ch := s[i]
-		if ch == 95 || ch == 32 || ch == 46 {
-			up = true
-			continue
-		}
-		part := s[i..i + 1]
-		if up {
-			out += part.to_upper()
-			up = false
-		} else {
-			out += part
-		}
-	}
-	return out
-}
-
 fn v_type(ir &Ir, id string) string {
 	t := ir_type(ir, id) or { return 'voidptr' }
 	match t.kind {		'base' {
@@ -93,52 +73,6 @@ fn v_type(ir &Ir, id string) string {
 			return 'voidptr'
 		}
 	}
-}
-
-const v_keywords = [
-	'as', 'asm', 'assert', 'atomic', 'break', 'const', 'continue', 'defer', 'else',
-	'enum', 'false', 'fn', 'for', 'go', 'goto', 'if', 'import', 'in', 'interface',
-	'is', 'lock', 'match', 'module', 'mut', 'none', 'or', 'pub', 'return', 'rlock',
-	'select', 'shared', 'sizeof', 'spawn', 'static', 'struct', 'true', 'type',
-	'typeof', 'union', 'unsafe', 'volatile', 'dump', 'int', 'string', 'bool',
-	'byte', 'char', 'u8', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'f32',
-	'f64', 'usize', 'isize', 'voidptr', 'any',
-]
-
-fn v_ident(name string, idx int) string {
-	if name == '' {
-		return '_anon${idx}'
-	}
-	mut out := ''
-	for i in 0 .. name.len {
-		ch := name[i]
-		ok := (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) || (ch >= 48 && ch <= 57) || ch == 95
-		out += if ok { name[i..i + 1] } else { '_' }
-	}
-	if out.len == 0 || (out[0] >= 48 && out[0] <= 57) {
-		out = 'f_' + out
-	}
-	return out
-}
-
-fn v_field_names(fields []IrField) []string {
-	mut used := map[string]bool{}
-	mut out := []string{}
-	for idx, f in fields {
-		mut n := v_ident(f.name, idx + 1)
-		if n in v_keywords {
-			n += '_'
-		}
-		base := n
-		mut i := 2
-		for used[n] {
-			n = '${base}_${i}'
-			i++
-		}
-		used[n] = true
-		out << n
-	}
-	return out
 }
 
 fn v_fields(ir &Ir, t IrType) string {

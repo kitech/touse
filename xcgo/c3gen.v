@@ -69,14 +69,6 @@ fn c3_param_type(ir &Ir, id string) string {
 	return c3_type(ir, id)
 }
 
-// c3_type_name capitalizes only the first letter: c3c requires it.
-fn c3_type_name(name string) string {
-	if name == '' {
-		return name
-	}
-	return name[0..1].to_upper() + name[1..]
-}
-
 fn c3_fields(ir &Ir, t IrType) !string {
 	mut lines := []string{}
 	mut off := i64(0)
@@ -99,37 +91,6 @@ fn c3_fields(ir &Ir, t IrType) !string {
 		lines << '\tchar _pad_${off}[${t.size - off}];'
 	}
 	return lines.join('\n') + '\n'
-}
-
-const c3_keywords = [
-	'module', 'import', 'extern', 'fn', 'struct', 'union', 'enum', 'bitstruct',
-	'fault', 'const', 'var', 'static', 'inline', 'macro', 'if', 'else', 'switch',
-	'case', 'default', 'for', 'foreach', 'while', 'do', 'break', 'continue',
-	'return', 'defer', 'try', 'catch', 'assert', 'nextcase', 'goto', 'typedef',
-	'def', 'alias', 'distinct', 'interface', 'void', 'bool', 'char', 'ichar',
-	'short', 'ushort', 'int', 'uint', 'long', 'ulong', 'int128', 'uint128',
-	'float', 'double', 'usz', 'isz', 'any', 'anyfault', 'typeid',
-]
-
-// c3_field_names sanitizes field names and makes them unique.
-fn c3_field_names(fields []IrField) ![]string {
-	mut used := map[string]bool{}
-	mut out := []string{}
-	for idx, f in fields {
-		mut n := zig_field_name(f.name, idx + 1)
-		if n in c3_keywords {
-			n += '_'
-		}
-		if n.starts_with('_pad_') {
-			n = 'f' + n
-		}
-		if used[n] {
-			return error('C3 field name collision: ${n} (field ${idx + 1})')
-		}
-		used[n] = true
-		out << n
-	}
-	return out
 }
 
 // gen_c3 writes C3 structs, extern functions and constants.
