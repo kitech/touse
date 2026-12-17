@@ -501,6 +501,11 @@ pub fn (d &Dwarf) type_of(die u64) !Type {
 		}
 		'DW_TAG_const_type', 'DW_TAG_volatile_type', 'DW_TAG_restrict_type' {
 			t.kind = 'qualifier'
+			t.name = match tag {
+				'DW_TAG_const_type' { 'const' }
+				'DW_TAG_volatile_type' { 'volatile' }
+				else { 'restrict' }
+			}
 			if r := d.type_ref(die) {
 				t.base = r
 				rt := d.type_of(r) or { Type{} }

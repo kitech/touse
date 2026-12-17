@@ -14,7 +14,16 @@ fn zig_type(ir &Ir, id string) string {
 				return 'bool'
 			}
 			if t.encoding == 'float' {
-				return if t.size == 4 { 'f32' } else { 'f64' }
+				if t.size == 4 {
+					return 'f32'
+				}
+				if t.size == 8 {
+					return 'f64'
+				}
+				if t.size == 16 {
+					return 'c_longdouble'
+				}
+				return 'f64'
 			}
 			return match t.name {
 				'int' { 'c_int' }
@@ -36,13 +45,16 @@ fn zig_type(ir &Ir, id string) string {
 		}
 		'pointer' {
 			bt := ir_type(ir, t.base) or { return '?*anyopaque' }
-			if bt.kind == 'function' {
-				return '*const anyopaque'
-			}
-			if bt.kind == 'base' && bt.name == 'void' {
+			if is_void_type(ir, t.base) {
 				return '?*anyopaque'
 			}
+			if bt.kind == 'function' {
+				return zig_fn_type(ir, bt)
+			}
 			return '[*c]' + zig_type(ir, t.base)
+		}
+		'function' {
+			return zig_fn_type(ir, t)
 		}
 		'struct' {
 			return t.name
@@ -79,34 +91,63 @@ fn zig_param_type(ir &Ir, id string) string {
 	return zig_type(ir, id)
 }
 
-fn zig_aggregate(ir &Ir, t IrType, keyword string) string {
+fn zig_fn_type(ir &Ir, ft IrType) string {
+	mut params := []string{}
+	for p in ft.params {
+		params << zig_param_type(ir, p.type_id)
+	}
+	ret := if is_void(ir, ft.result) { 'void' } else { zig_type(ir, ft.result) }
+	return '*const fn (${params.join(', ')}) callconv(.c) ${ret}'
+}
+
+fn zig_aggregate(ir &Ir, t IrType, keyword string) !string {
 	mut lines := []string{}
+	mut used := map[string]bool{}
+	mut bits := 0
 	mut off := i64(0)
 	mut idx := 0
 	for f in t.fields {
 		idx++
 		if f.bit_size > 0 {
 			// 位域无法用 extern struct 表达：留空，由后续填充覆盖。
+			bits++
 			lines << '\t// bitfield ${f.name} (${f.bit_size} bits) omitted'
 			continue
 		}
 		if f.offset > off {
-			lines << '\t_pad_${off}: [${f.offset - off}]u8,'
+			pname := '_pad_${off}'
+			if used[pname] {
+				return error('Zig field name collision in ${t.name}: ${pname}')
+			}
+			used[pname] = true
+			lines << '\t${pname}: [${f.offset - off}]u8,'
 			off = f.offset
 		}
+		name := zig_field_name(f.name, idx)
+		if used[name] {
+			return error('Zig field name collision in ${t.name}: ${name}')
+		}
+		used[name] = true
 		ft := ir_type(ir, f.type_id) or { IrType{} }
 		sz := ft.size
 		if sz <= 0 {
 			sz = 8
 		}
-		lines << '\t${zig_field_name(f.name, idx)}: ${zig_type(ir, f.type_id)},'
+		lines << '\t${name}: ${zig_type(ir, f.type_id)},'
 		off += sz
 	}
 	if t.size > off {
-		lines << '\t_pad_${off}: [${t.size - off}]u8,'
+		pname := '_pad_${off}'
+		if used[pname] {
+			return error('Zig field name collision in ${t.name}: ${pname}')
+		}
+		lines << '\t${pname}: [${t.size - off}]u8,'
 	}
 	if lines.len == 0 {
-		return 'pub const ${pascal_name(t.name)} = opaque {};\n'
+		return 'pub const ${t.name} = opaque {};\n'
+	}
+	if bits > 0 {
+		warn_skip('Zig', t.name, '${bits} bitfield(s) omitted')
 	}
 	return 'pub const ${t.name} = extern ${keyword} {\n' + lines.join('\n') + '\n};\n'
 }
@@ -129,15 +170,20 @@ pub fn gen_zig(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 			continue
 		}
 		if t.kind == 'struct' {
-			sb.write_string(zig_aggregate(ir, t, 'struct'))
+			sb.write_string(zig_aggregate(ir, t, 'struct')!)
 			emitted[t.name] = true
 		} else if t.kind == 'union' {
-			sb.write_string(zig_aggregate(ir, t, 'union'))
+			sb.write_string(zig_aggregate(ir, t, 'union')!)
 			emitted[t.name] = true
 		}
 	}
 
 	for f in ir.functions {
+		if f.is_static {
+			sb.write_string('// ${f.cname}: static C function, not linkable from Zig\n')
+			warn_skip('Zig', f.cname, 'static C function is not linkable')
+			continue
+		}
 		ft := ir_type(ir, f.type_id) or { continue }
 		mut params := []string{}
 		for i, p in ft.params {
@@ -148,11 +194,47 @@ pub fn gen_zig(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 		}
 		ret := if is_void(ir, ft.result) { 'void' } else { zig_type(ir, ft.result) }
 		sb.write_string('pub extern fn ${f.cname}(${params.join(', ')}) ${ret};\n')
+		if spec.prefix != '' {
+			sb.write_string('pub const ${bind_name(spec.prefix, f.cname)} = ${f.cname};\n')
+		}
 	}
 	for k in ir.constants {
 		if k.kind == 'int' {
-			sb.write_string('pub const ${k.name} = ${k.value};\n')
+			sb.write_string('pub const ${bind_name(spec.prefix, k.name)} = ${k.value};\n')
 		}
+	}
+
+	mut emitted_enum := map[string]bool{}
+	for t in ir.types {
+		if t.kind != 'enum' {
+			continue
+		}
+		for i, item in t.items {
+			if emitted_enum[item.name] {
+				continue
+			}
+			emitted_enum[item.name] = true
+			sb.write_string('pub const ${zig_field_name(item.name, i + 1)}: c_int = ${item.value};\n')
+		}
+	}
+	mut used_vars := map[string]bool{}
+	for v in ir.variables {
+		if v.is_static {
+			sb.write_string('// ${v.cname}: static C global, not linkable from Zig\n')
+			warn_skip('Zig', v.cname, 'static C global is not linkable')
+			continue
+		}
+		vt := zig_type(ir, v.type_id)
+		if vt == '' || vt == 'void' {
+			sb.write_string('// ${v.cname}: unsupported type for Zig\n')
+			continue
+		}
+		name := zig_field_name(v.cname, 0)
+		if used_vars[name] {
+			return error('Zig name collision: ${name}')
+		}
+		used_vars[name] = true
+		sb.write_string('pub extern var ${name}: ${vt};\n')
 	}
 	os.write_file(path, sb.str())!
 	return path

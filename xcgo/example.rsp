@@ -1,0 +1,41 @@
+# xcgo response file example
+#
+# Usage:
+#   xcgo --rsp xcgo/example.rsp
+#
+# Format: one argument per line. Empty lines and lines starting with '#'
+# are ignored. The whole line is one argument, so values with spaces need
+# no quoting. --rsp may be nested (up to 8 levels).
+#
+# This example binds puts, errno, O_RDONLY and struct timespec and writes
+# V and C bindings.
+
+--include
+stdio.h
+--include
+errno.h
+--include
+fcntl.h
+--include
+time.h
+
+--symbol
+puts
+--symbol
+errno
+--symbol
+O_RDONLY
+--symbol
+struct timespec
+
+--lang
+v,c
+
+--out
+bindings
+--package
+demo
+
+# Uncomment to override the C compiler for the probes:
+# --cc
+# clang

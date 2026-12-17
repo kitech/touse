@@ -14,6 +14,7 @@ Options:
   --lang <list>             v,go,c,c3,zig (repeatable or comma separated)
   --out <dir>               Output directory (default bindings)
   --package <name>          Package/module name (default bindings)
+  --prefix <text>           Prefix for generated high-level names
   --cc <compiler>           C compiler for probes (default cc)
   --cflags <flag>           Extra C compiler flag (repeatable)
   --emit-ir <file>          Write the IR to a file
@@ -22,6 +23,7 @@ Options:
   --interactive             Ask for missing options
   --verbose                 Print probe details
   --quiet                   Only print errors
+  --stats                   Print C compile counts and timings
   --rsp <file>              Read arguments from a file (one per line, # comments)
   --help, -h                Show this help
   --version                 Show the version'
@@ -35,6 +37,7 @@ pub mut:
 	verbose  bool
 	quiet    bool
 	dry_run  bool
+	stats    bool
 	help     bool
 	version  bool
 }
@@ -110,6 +113,9 @@ pub fn parse_cli(raw_args []string) !CliOptions {
 			'--quiet' {
 				opts.quiet = true
 			}
+			'--stats' {
+				opts.stats = true
+			}
 			'--dry-run' {
 				opts.dry_run = true
 			}
@@ -153,6 +159,10 @@ pub fn parse_cli(raw_args []string) !CliOptions {
 			'--package' {
 				i++
 				opts.spec.package = cli_value(args, i, arg)!
+			}
+			'--prefix' {
+				i++
+				opts.spec.prefix = cli_value(args, i, arg)!
 			}
 			else {
 				return error('unknown option ${arg}')

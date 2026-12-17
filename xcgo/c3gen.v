@@ -14,7 +14,13 @@ fn c3_type(ir &Ir, id string) string {
 				return 'bool'
 			}
 			if t.encoding == 'float' {
-				return if t.size == 4 { 'float' } else { 'double' }
+				if t.size == 4 {
+					return 'float'
+				}
+				if t.size == 8 {
+					return 'double'
+				}
+				return ''
 			}
 			if t.size == 1 {
 				return 'char'
@@ -35,7 +41,17 @@ fn c3_type(ir &Ir, id string) string {
 			}
 		}
 		'pointer' {
+			if t.base == '' {
+				return 'void*'
+			}
+			bt := ir_type(ir, t.base) or { return 'void*' }
+			if bt.kind == 'function' {
+				return c3_type(ir, t.base)
+			}
 			return c3_type(ir, t.base) + '*'
+		}
+		'function' {
+			return 'Fn_${t.id}'
 		}
 		'struct' {
 			return c3_type_name(t.name)
@@ -50,6 +66,10 @@ fn c3_type(ir &Ir, id string) string {
 			return c3_type(ir, t.base)
 		}
 		'qualifier' {
+			// C3 rejects C-style const in type expressions; it uses contracts.
+			if t.base == '' {
+				return 'void'
+			}
 			return c3_type(ir, t.base)
 		}
 		'array' {
@@ -69,12 +89,25 @@ fn c3_param_type(ir &Ir, id string) string {
 	return c3_type(ir, id)
 }
 
+// c3_fn_alias declares a function pointer alias: C3 requires aliases instead
+// of inline function types.
+fn c3_fn_alias(ir &Ir, t IrType) string {
+	mut params := []string{}
+	for p in t.params {
+		params << c3_param_type(ir, p.type_id)
+	}
+	ret := if is_void(ir, t.result) { 'void' } else { c3_type(ir, t.result) }
+	return 'alias Fn_${t.id} = fn ${ret}(${params.join(', ')});'
+}
+
 fn c3_fields(ir &Ir, t IrType) !string {
 	mut lines := []string{}
 	mut off := i64(0)
+	mut bits := 0
 	names := c3_field_names(t.fields)!
 	for i, f in t.fields {
 		if f.bit_size > 0 {
+			bits++
 			lines << '\t// bitfield ${f.name} (${f.bit_size} bits) omitted'
 			continue
 		}
@@ -84,11 +117,19 @@ fn c3_fields(ir &Ir, t IrType) !string {
 		}
 		ft := ir_type(ir, f.type_id) or { IrType{} }
 		sz := if ft.size > 0 { ft.size } else { 8 }
-		lines << '\t${c3_type(ir, f.type_id)} ${names[i]};'
+		ct := c3_type(ir, f.type_id)
+		if ct == '' {
+			lines << '\t// ${f.name}: unsupported type'
+			continue
+		}
+		lines << '\t${ct} ${names[i]};'
 		off += sz
 	}
 	if t.size > off {
 		lines << '\tchar _pad_${off}[${t.size - off}];'
+	}
+	if bits > 0 {
+		warn_skip('C3', t.name, '${bits} bitfield(s) omitted')
 	}
 	return lines.join('\n') + '\n'
 }
@@ -123,8 +164,34 @@ pub fn gen_c3(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 		}
 	}
 
+	for t in ir.types {
+		if t.kind == 'function' {
+			sb.write_string(c3_fn_alias(ir, t))
+			sb.write_string('\n')
+		}
+	}
+
 	for f in ir.functions {
+		if f.is_static {
+			sb.write_string('// ${f.cname}: static C function, not linkable from C3\n')
+			warn_skip('C3', f.cname, 'static C function is not linkable')
+			continue
+		}
 		ft := ir_type(ir, f.type_id) or { continue }
+		mut unsupported := false
+		for p in ft.params {
+			if c3_param_type(ir, p.type_id) == '' {
+				unsupported = true
+			}
+		}
+		if !is_void(ir, ft.result) && c3_type(ir, ft.result) == '' {
+			unsupported = true
+		}
+		if unsupported {
+			sb.write_string('// ${f.cname}: contains unsupported types\n')
+			warn_skip('C3', f.cname, 'contains unsupported types')
+			continue
+		}
 		mut params := []string{}
 		for i, p in ft.params {
 			params << '${c3_param_type(ir, p.type_id)} p${i}'
@@ -137,8 +204,46 @@ pub fn gen_c3(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 	}
 	for k in ir.constants {
 		if k.kind == 'int' {
-			sb.write_string('const int ${k.name} = ${k.value};\n')
+			sb.write_string('const int ${(bind_name(spec.prefix, k.name)).to_upper()} = ${k.value};\n')
 		}
+	}
+
+	mut emitted_enum := map[string]bool{}
+	for t in ir.types {
+		if t.kind != 'enum' {
+			continue
+		}
+		for item in t.items {
+			up := item.name.to_upper()
+			if emitted_enum[up] {
+				continue
+			}
+			emitted_enum[up] = true
+			sb.write_string('const int ${up} = ${item.value};\n')
+		}
+	}
+	mut used_vars := map[string]bool{}
+	for v in ir.variables {
+		if v.is_static {
+			sb.write_string('// ${v.cname}: static C global, not linkable from C3\n')
+			warn_skip('C3', v.cname, 'static C global is not linkable')
+			continue
+		}
+		ct := c3_type(ir, v.type_id)
+		if ct == '' || ct == 'void' {
+			sb.write_string('// ${v.cname}: unsupported type for C3\n')
+			warn_skip('C3', v.cname, 'unsupported type')
+			continue
+		}
+		if v.cname == '' || (v.cname[0] >= 65 && v.cname[0] <= 90) {
+			sb.write_string('// ${v.cname}: C3 variable names must start lowercase\n')
+			continue
+		}
+		if used_vars[v.cname] {
+			return error('C3 name collision: ${v.cname}')
+		}
+		used_vars[v.cname] = true
+		sb.write_string('extern ${ct} ${v.cname};\n')
 	}
 	os.write_file(path, sb.str())!
 	return path

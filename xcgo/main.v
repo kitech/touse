@@ -28,7 +28,7 @@ fn main() {
 		exit(2)
 	}
 	workdir := os.join_path(os.temp_dir(), 'xcgo-${os.getpid()}')
-	ir := build_ir(opts.spec, workdir, opts.verbose) or {
+	ir := build_ir(opts.spec, workdir, opts.verbose, opts.stats) or {
 		eprintln('xcgo: error: ${err.msg()}')
 		exit(1)
 	}

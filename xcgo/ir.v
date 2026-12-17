@@ -52,17 +52,19 @@ pub mut:
 
 pub struct IrFunction {
 pub mut:
-	name     string
-	cname    string
-	type_id  string
-	variadic bool
+	name      string
+	cname     string
+	type_id   string
+	variadic  bool
+	is_static bool
 }
 
 pub struct IrVariable {
 pub mut:
-	name    string
-	cname   string
-	type_id string
+	name      string
+	cname     string
+	type_id   string
+	is_static bool
 }
 
 pub struct IrConstant {

@@ -40,6 +40,9 @@ fn go_type(ir &Ir, id string) string {
 		}
 		'pointer' {
 			bt := ir_type(ir, t.base) or { return 'unsafe.Pointer' }
+			if is_void_type(ir, t.base) {
+				return 'unsafe.Pointer'
+			}
 			if bt.kind == 'function' || bt.kind == 'incomplete' {
 				return 'unsafe.Pointer'
 			}
@@ -89,7 +92,7 @@ pub fn gen_go(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 			continue
 		}
 		if t.kind in ['struct', 'union', 'enum'] {
-			n := go_name(t.name, 'type')!
+			n := go_name(bind_name(spec.prefix, t.name), 'type')!
 			names.claim(n, 'type')!
 			if t.kind == 'enum' {
 				sb.write_string('type ${n} = C.int\n')
@@ -105,19 +108,36 @@ pub fn gen_go(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 
 	for k in ir.constants {
 		if k.kind == 'int' {
-			n := go_name(k.name, 'constant')!
+			n := go_name(bind_name(spec.prefix, k.name), 'constant')!
 			names.claim(n, 'constant')!
 			sb.write_string('const ${n} = ${k.value}\n')
+		}
+	}
+
+	mut emitted_enum := map[string]bool{}
+	for t in ir.types {
+		if t.kind != 'enum' {
+			continue
+		}
+		for item in t.items {
+			if emitted_enum[item.name] {
+				continue
+			}
+			emitted_enum[item.name] = true
+			n := go_name(item.name, 'enum member')!
+			names.claim(n, 'enum member')!
+			sb.write_string('const ${n} = ${item.value}\n')
 		}
 	}
 
 	for f in ir.functions {
 		if f.variadic {
 			sb.write_string('// ${f.cname} is variadic and is not wrapped\n')
+			warn_skip('Go', f.cname, 'variadic, not wrapped')
 			continue
 		}
 		ft := ir_type(ir, f.type_id) or { continue }
-		fn_name := go_name(f.cname, 'function')!
+		fn_name := go_name(bind_name(spec.prefix, f.cname), 'function')!
 		names.claim(fn_name, 'function')!
 		mut params := []string{}
 		mut callargs := []string{}
@@ -140,10 +160,15 @@ pub fn gen_go(ir &Ir, spec &InputSpec, opts GenOptions) !string {
 	// C globals: comment plus an explicit accessor API.
 	for v in ir.variables {
 		gt := go_type(ir, v.type_id)
+		if v.is_static {
+			sb.write_string('// ${v.cname}: static C global, cannot be referenced from Go\n')
+			warn_skip('Go', v.cname, 'static C global cannot be referenced')
+			continue
+		}
 		if gt == '' {
 			continue
 		}
-		base := go_name(v.cname, 'variable')!
+		base := go_name(bind_name(spec.prefix, v.cname), 'variable')!
 		gname := 'Get_' + base
 		sname := 'Set_' + base
 		names.claim(gname, 'variable accessor')!

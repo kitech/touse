@@ -1,12 +1,16 @@
 module main
 
 import os
+import time
 
 pub struct Compiler {
 pub mut:
 	name string // gcc / clang / tcc / other
 	path string
 	args []string // flags used for probe compilations
+mut:
+	compile_count int
+	compile_ms    i64
 }
 
 pub fn detect_compiler(cc string) !Compiler {
@@ -63,9 +67,12 @@ pub fn (c &Compiler) collect_macros(workdir string, preamble string, cflags []st
 	mut p := os.new_process(c.path)
 	p.set_args(args)
 	p.set_redirect_stdio()
+	start := time.now().unix_milli()
 	p.run()
 	out := p.stdout_slurp()
 	p.wait()
+	c.compile_ms += time.now().unix_milli() - start
+	c.compile_count++
 	code := p.code
 	p.close()
 	if code != 0 {
@@ -122,9 +129,12 @@ pub fn (c &Compiler) compile_with(dir string, name string, source string, extra 
 	mut p := os.new_process(c.path)
 	p.set_args(args)
 	p.set_redirect_stdio()
+	start := time.now().unix_milli()
 	p.run()
 	err := p.stderr_slurp()
 	p.wait()
+	c.compile_ms += time.now().unix_milli() - start
+	c.compile_count++
 	code := p.code
 	p.close()
 	return ProbeRun{

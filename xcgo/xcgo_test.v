@@ -85,6 +85,22 @@ fn sample_ir() Ir {
 				]
 				result: 't1'
 			},
+			IrType{
+				id:    't5'
+				kind:  'enum'
+				name:  'color'
+				size:  4
+				items: [
+					IrEnumItem{
+						name:  'RED'
+						value: 1
+					},
+					IrEnumItem{
+						name:  'BLUE'
+						value: 7
+					},
+				]
+			},
 		]
 		functions: [
 			IrFunction{
@@ -124,7 +140,7 @@ fn test_build_ir_end_to_end() {
 		package:  'demo'
 	}
 	work := os.join_path(d, 'work')
-	ir := build_ir(spec, work, false) or { panic(err) }
+	ir := build_ir(spec, work, false, false) or { panic(err) }
 	assert ir.functions.len == 1
 	assert ir.functions[0].name == 'e2e_add'
 	assert ir.variables.len == 1
@@ -139,6 +155,72 @@ fn test_build_ir_end_to_end() {
 		}
 	}
 	assert found
+}
+
+fn test_function_pointer_param() {
+	ir := Ir{
+		abi:   Abi{}
+		types: [
+			IrType{
+				id:       't1'
+				kind:     'base'
+				name:     'int'
+				size:     4
+				align:    4
+				encoding: 'signed'
+			},
+			IrType{
+				id:     't2'
+				kind:   'function'
+				params: [
+					IrParam{
+						name:    'p0'
+						type_id: 't1'
+					},
+				]
+				result: 't1'
+			},
+			IrType{
+				id:   't3'
+				kind: 'pointer'
+				base: 't2'
+				size: 8
+				align: 8
+			},
+			IrType{
+				id:     't4'
+				kind:   'function'
+				params: [
+					IrParam{
+						name:    'cb'
+						type_id: 't3'
+					},
+				]
+				result: 't1'
+			},
+		]
+		functions: [
+			IrFunction{
+				name:    'apply'
+				cname:   'apply'
+				type_id: 't4'
+			},
+		]
+	}
+	d := os.join_path(os.temp_dir(), 'xcgo-fnptr-${os.getpid()}')
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+	cfiles := gen_c(ir, spec, opts) or { panic(err) }
+	ctxt := os.read_file(cfiles[0]) or { panic(err) }
+	assert ctxt.contains('int xcgo_apply(int (*p0)(int));')
+	ztxt := os.read_file(gen_zig(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert ztxt.contains('*const fn (c_int) callconv(.c) c_int')
 }
 
 fn test_backends_output() {
@@ -158,6 +240,8 @@ fn test_backends_output() {
 	assert vtxt.contains('struct C.stat {')
 	assert vtxt.contains('fn C.puts(p0 int) int')
 	assert vtxt.contains('pub const O_RDONLY = 0')
+	assert vtxt.contains('pub const RED = 1')
+	assert vtxt.contains('pub const BLUE = 7')
 	// determinism
 	assert (os.read_file(gen_v(ir, spec, opts) or { panic(err) }) or { panic(err) }) == vtxt
 
@@ -168,11 +252,17 @@ fn test_backends_output() {
 	zpath := gen_zig(ir, spec, opts) or { panic(err) }
 	ztxt := os.read_file(zpath) or { panic(err) }
 	assert ztxt.contains('pub extern fn puts(p0: c_int) c_int;')
+	assert ztxt.contains('pub const RED: c_int = 1;')
 
 	c3path := gen_c3(ir, spec, opts) or { panic(err) }
 	c3txt := os.read_file(c3path) or { panic(err) }
 	assert c3txt.contains('struct Stat {')
 	assert c3txt.contains('extern fn int puts(int p0);')
+	assert c3txt.contains('const int RED = 1;')
+	assert c3txt.contains('const int BLUE = 7;')
+	gtxt := os.read_file(gen_go(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert gtxt.contains('const RED = 1')
+	assert gtxt.contains('const BLUE = 7')
 }
 
 fn test_name_collision() {
@@ -183,6 +273,32 @@ fn test_name_collision() {
 	} else {
 		assert err.msg().contains('name collision')
 	}
+}
+
+fn test_prefix_names() {
+	d := os.join_path(os.temp_dir(), 'xcgo-prefix-${os.getpid()}')
+	ir := sample_ir()
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+		prefix:   'x_'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+	gtxt := os.read_file(gen_go(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert gtxt.contains('type x_stat = C.struct_stat')
+	assert gtxt.contains('func x_puts(')
+	assert gtxt.contains('func Get_x_errno()')
+	assert gtxt.contains('const x_O_RDONLY = 0')
+	vtxt := os.read_file(gen_v(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert vtxt.contains('pub const x_O_RDONLY = 0')
+	ztxt := os.read_file(gen_zig(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert ztxt.contains('pub const x_O_RDONLY = 0;')
+	assert ztxt.contains('pub const x_puts = puts;')
+	c3txt := os.read_file(gen_c3(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert c3txt.contains('const int X_O_RDONLY = 0;')
 }
 
 fn test_go_variable_accessors() {
@@ -240,6 +356,62 @@ fn test_parse_predefined_macros() {
 	assert m['SUM'].func_like
 	assert m['SUM'].name == 'SUM'
 	assert m['EMPTY'].value == ''
+}
+
+fn test_static_flags() {
+	d := os.join_path(os.temp_dir(), 'xcgo-static-${os.getpid()}')
+	ir := Ir{
+		abi:   Abi{}
+		types: [
+			IrType{
+				id:       't1'
+				kind:     'base'
+				name:     'int'
+				size:     4
+				align:    4
+				encoding: 'signed'
+			},
+			IrType{
+				id:   't2'
+				kind: 'function'
+				result: 't1'
+			},
+		]
+		functions: [
+			IrFunction{
+				name:      's_fn'
+				cname:     's_fn'
+				type_id:   't2'
+				is_static: true
+			},
+		]
+		variables: [
+			IrVariable{
+				name:      's_counter'
+				cname:     's_counter'
+				type_id:   't1'
+				is_static: true
+			},
+		]
+	}
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+	gtxt := os.read_file(gen_go(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert gtxt.contains('// s_counter: static C global, cannot be referenced from Go')
+	assert !gtxt.contains('func Get_s_counter')
+	vtxt := os.read_file(gen_v(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert vtxt.contains('// s_counter: static C global (file-local), not bound')
+	ztxt := os.read_file(gen_zig(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert ztxt.contains('// s_fn: static C function, not linkable from Zig')
+	assert ztxt.contains('// s_counter: static C global, not linkable from Zig')
+	c3txt := os.read_file(gen_c3(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert c3txt.contains('// s_fn: static C function, not linkable from C3')
 }
 
 fn test_c3_field_names() {

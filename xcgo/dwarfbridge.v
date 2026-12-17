@@ -4,13 +4,18 @@ import math
 import touse.dwarf
 
 // build_ir runs the probe compilations and converts DWARF into the IR.
-pub fn build_ir(spec &InputSpec, workdir string, verbose bool) !Ir {
+pub fn build_ir(spec &InputSpec, workdir string, verbose bool, stats bool) !Ir {
 	mut c := detect_compiler(spec.cc)!
 	for f in spec.cflags {
 		c.args << f
 	}
 	if verbose {
 		eprintln('xcgo: cc=${c.path} kind=${c.name} args=${c.args.join(' ')}')
+	}
+	defer {
+		if stats {
+			eprintln('xcgo: stats: ${c.compile_count} C compiles, ${c.compile_ms} ms')
+		}
 	}
 	disc_res := discover(c, workdir, spec)!
 	if disc_res.failures.len > 0 {
@@ -84,17 +89,19 @@ pub fn build_ir(spec &InputSpec, workdir string, verbose bool) !Ir {
 				}
 				tid := b.type_id(base)
 				ir.functions << IrFunction{
-					name:     it.symbol
-					cname:    it.symbol
-					type_id:  tid
-					variadic: variadic
+					name:      it.symbol
+					cname:     it.symbol
+					type_id:   tid
+					variadic:  variadic
+					is_static: symbol_is_local(run.obj, it.symbol)
 				}
 			} else if it.kind == kind_decl {
 				tid := b.type_id(base)
 				ir.variables << IrVariable{
-					name:    it.symbol
-					cname:   it.symbol
-					type_id: tid
+					name:      it.symbol
+					cname:     it.symbol
+					type_id:   tid
+					is_static: symbol_is_local(run.obj, it.symbol)
 				}
 			} else {
 				b.type_id(base)

@@ -1,6 +1,5 @@
 module main
 
-import math
 import os
 
 struct ElfSection {
@@ -10,6 +9,13 @@ struct ElfSection {
 	size    u64
 	link    u32
 	entsize u64
+}
+
+struct ElfSymRef {
+	shndx int
+	value u64
+	size  u64
+	info  u8
 }
 
 fn rd_u16(b []u8, off int) u16 {
@@ -33,6 +39,13 @@ fn rd_u64(b []u8, off int) u64 {
 	return u64(rd_u32(b, off)) | (u64(rd_u32(b, off + 4)) << 32)
 }
 
+fn rd_u8(b []u8, off int) u8 {
+	if off >= b.len {
+		return 0
+	}
+	return b[off]
+}
+
 fn cstr_at(data []u8, off int) string {
 	if off < 0 || off >= data.len {
 		return ''
@@ -44,25 +57,16 @@ fn cstr_at(data []u8, off int) string {
 	return data[off..end].bytestr()
 }
 
-// read_symbol_bytes returns the raw bytes of an ELF symbol from the object file.
-pub fn read_symbol_bytes(path string, symname string, want int) ![]u8 {
-	data := os.read_bytes(path)!
+fn check_elf(data []u8) ! {
 	if data.len < 64 || data[0] != 0x7f || data[1] != 69 || data[2] != 76 || data[3] != 70 {
-		return error('not an ELF file: ${path}')
+		return error('not an ELF file')
 	}
 	if data[5] != 1 {
 		return error('only little-endian ELF is supported')
 	}
-	if data[4] == 2 {
-		return read_symbol_elf64(data, symname, want)
-	}
-	if data[4] == 1 {
-		return read_symbol_elf32(data, symname, want)
-	}
-	return error('unknown ELF class')
 }
 
-fn read_symbol_elf64(data []u8, symname string, want int) ![]u8 {
+fn elf_sections64(data []u8) ![]ElfSection {
 	shoff := int(rd_u64(data, 0x28))
 	shentsize := int(rd_u16(data, 0x3a))
 	shnum := int(rd_u16(data, 0x3c))
@@ -81,37 +85,10 @@ fn read_symbol_elf64(data []u8, symname string, want int) ![]u8 {
 			entsize: rd_u64(data, off + 56)
 		}
 	}
-	for sec in sections {
-		if sec.typ != 2 || int(sec.link) >= sections.len {
-			continue
-		}
-		strtab := sections[sec.link]
-		entsize := if sec.entsize > 0 { int(sec.entsize) } else { 24 }
-		for i in 0 .. int(sec.size) / entsize {
-			off := int(sec.offset) + i * entsize
-			st_name := rd_u32(data, off)
-			st_shndx := int(rd_u16(data, off + 6))
-			st_value := rd_u64(data, off + 8)
-			st_size := rd_u64(data, off + 16)
-			if cstr_at(data, int(strtab.offset) + int(st_name)) != symname {
-				continue
-			}
-			if st_shndx <= 0 || st_shndx >= sections.len {
-				return error('symbol ${symname} has no section')
-			}
-			target := sections[st_shndx]
-			start := int(target.offset) + int(st_value)
-			size := if want > 0 { want } else { int(st_size) }
-			if start + size > data.len {
-				return error('symbol data out of bounds: ${symname}')
-			}
-			return data[start..start + size].clone()
-		}
-	}
-	return error('symbol not found: ${symname}')
+	return sections
 }
 
-fn read_symbol_elf32(data []u8, symname string, want int) ![]u8 {
+fn elf_sections32(data []u8) ![]ElfSection {
 	shoff := int(rd_u32(data, 0x20))
 	shentsize := int(rd_u16(data, 0x2e))
 	shnum := int(rd_u16(data, 0x30))
@@ -130,6 +107,33 @@ fn read_symbol_elf32(data []u8, symname string, want int) ![]u8 {
 			entsize: u64(rd_u32(data, off + 36))
 		}
 	}
+	return sections
+}
+
+fn find_sym64(data []u8, sections []ElfSection, symname string) ?ElfSymRef {
+	for sec in sections {
+		if sec.typ != 2 || int(sec.link) >= sections.len {
+			continue
+		}
+		strtab := sections[sec.link]
+		entsize := if sec.entsize > 0 { int(sec.entsize) } else { 24 }
+		for i in 0 .. int(sec.size) / entsize {
+			off := int(sec.offset) + i * entsize
+			if cstr_at(data, int(strtab.offset) + int(rd_u32(data, off))) != symname {
+				continue
+			}
+			return ElfSymRef{
+				shndx: int(rd_u16(data, off + 6))
+				value: rd_u64(data, off + 8)
+				size:  rd_u64(data, off + 16)
+				info:  rd_u8(data, off + 4)
+			}
+		}
+	}
+	return none
+}
+
+fn find_sym32(data []u8, sections []ElfSection, symname string) ?ElfSymRef {
 	for sec in sections {
 		if sec.typ != 2 || int(sec.link) >= sections.len {
 			continue
@@ -138,24 +142,62 @@ fn read_symbol_elf32(data []u8, symname string, want int) ![]u8 {
 		entsize := if sec.entsize > 0 { int(sec.entsize) } else { 16 }
 		for i in 0 .. int(sec.size) / entsize {
 			off := int(sec.offset) + i * entsize
-			st_name := rd_u32(data, off)
-			st_value := rd_u32(data, off + 4)
-			st_size := rd_u32(data, off + 8)
-			st_shndx := int(rd_u16(data, off + 14))
-			if cstr_at(data, int(strtab.offset) + int(st_name)) != symname {
+			if cstr_at(data, int(strtab.offset) + int(rd_u32(data, off))) != symname {
 				continue
 			}
-			if st_shndx <= 0 || st_shndx >= sections.len {
-				return error('symbol ${symname} has no section')
+			return ElfSymRef{
+				shndx: int(rd_u16(data, off + 14))
+				value: u64(rd_u32(data, off + 4))
+				size:  u64(rd_u32(data, off + 8))
+				info:  rd_u8(data, off + 12)
 			}
-			target := sections[st_shndx]
-			start := int(target.offset) + int(st_value)
-			size := if want > 0 { want } else { int(st_size) }
-			if start + size > data.len {
-				return error('symbol data out of bounds: ${symname}')
-			}
-			return data[start..start + size].clone()
 		}
 	}
-	return error('symbol not found: ${symname}')
+	return none
+}
+
+// read_symbol_bytes returns the raw bytes of an ELF symbol from the object file.
+pub fn read_symbol_bytes(path string, symname string, want int) ![]u8 {
+	data := os.read_bytes(path)!
+	check_elf(data)!
+	if data[4] == 2 {
+		sections := elf_sections64(data)!
+		s := find_sym64(data, sections, symname) or { return error('symbol not found: ${symname}') }
+		if s.shndx <= 0 || s.shndx >= sections.len {
+			return error('symbol ${symname} has no section')
+		}
+		target := sections[s.shndx]
+		start := int(target.offset) + int(s.value)
+		size := if want > 0 { want } else { int(s.size) }
+		if start + size > data.len {
+			return error('symbol data out of bounds: ${symname}')
+		}
+		return data[start..start + size].clone()
+	}
+	sections := elf_sections32(data)!
+	s := find_sym32(data, sections, symname) or { return error('symbol not found: ${symname}') }
+	if s.shndx <= 0 || s.shndx >= sections.len {
+		return error('symbol ${symname} has no section')
+	}
+	target := sections[s.shndx]
+	start := int(target.offset) + int(s.value)
+	size := if want > 0 { want } else { int(s.size) }
+	if start + size > data.len {
+		return error('symbol data out of bounds: ${symname}')
+	}
+	return data[start..start + size].clone()
+}
+
+// symbol_is_local reports defined STB_LOCAL symbols, i.e. C `static`.
+pub fn symbol_is_local(path string, symname string) bool {
+	data := os.read_bytes(path) or { return false }
+	check_elf(data) or { return false }
+	if data[4] == 2 {
+		sections := elf_sections64(data) or { return false }
+		s := find_sym64(data, sections, symname) or { return false }
+		return (s.info >> 4) == 0 && s.shndx != 0
+	}
+	sections := elf_sections32(data) or { return false }
+	s := find_sym32(data, sections, symname) or { return false }
+	return (s.info >> 4) == 0 && s.shndx != 0
 }

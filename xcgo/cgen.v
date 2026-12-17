@@ -18,7 +18,11 @@ fn c_type(ir &Ir, id string) string {	t := ir_type(ir, id) or { return 'void*' }
 			return c_type(ir, t.base)
 		}
 		'qualifier' {
-			return c_type(ir, t.base)
+			q := if t.name != '' { t.name + ' ' } else { '' }
+			if t.base == '' {
+				return q + 'void'
+			}
+			return q + c_type(ir, t.base)
 		}
 		'struct' {
 			return 'struct ${t.name}'
@@ -55,13 +59,23 @@ fn c_decl(ir &Ir, id string, name string) string {
 			return '${ret} (${name})(${params.join(', ')})'
 		}
 		'pointer' {
+			if t.base == '' {
+				return 'void *${name}'
+			}
 			return c_decl(ir, t.base, '*${name}')
 		}
 		'array' {
 			n := if t.count >= 0 { t.count.str() } else { '' }
 			return c_decl(ir, t.elem, '${name}[${n}]')
 		}
-		'qualifier', 'typedef' {
+		'qualifier' {
+			q := if t.name != '' { t.name + ' ' } else { '' }
+			if t.base == '' {
+				return '${q}void ${name}'
+			}
+			return q + c_decl(ir, t.base, name)
+		}
+		'typedef' {
 			return c_decl(ir, t.base, name)
 		}
 		else {

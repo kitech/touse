@@ -15,6 +15,7 @@ pub mut:
 	os       string
 	arch     string
 	langs    []string
+	prefix   string
 	out      string = 'bindings'
 	package  string = 'bindings'
 }
@@ -57,6 +58,9 @@ pub fn load_spec(path string) !InputSpec {
 	}
 	if raw.langs.len > 0 {
 		s.langs = raw.langs
+	}
+	if raw.prefix != '' {
+		s.prefix = raw.prefix
 	}
 	if raw.out != '' {
 		s.out = raw.out

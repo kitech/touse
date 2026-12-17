@@ -71,6 +71,11 @@ fn is_void(ir &Ir, id string) bool {
 	return t.kind == 'base' && t.name == 'void'
 }
 
+// warn_skip logs a binding that could not be represented in a backend.
+fn warn_skip(lang string, what string, reason string) {
+	eprintln('xcgo: warning: ${lang}: ${what}: ${reason}')
+}
+
 fn is_fn_ptr(ir &Ir, id string) bool {
 	t := ir_type(ir, id) or { return false }
 	match t.kind {
@@ -79,6 +84,21 @@ fn is_fn_ptr(ir &Ir, id string) bool {
 		}
 		'pointer', 'typedef', 'qualifier' {
 			return is_fn_ptr(ir, t.base)
+		}
+		else {
+			return false
+		}
+	}
+}
+
+fn is_void_type(ir &Ir, id string) bool {
+	t := ir_type(ir, id) or { return true }
+	match t.kind {
+		'base' {
+			return t.name == 'void'
+		}
+		'qualifier', 'typedef' {
+			return is_void_type(ir, t.base)
 		}
 		else {
 			return false
