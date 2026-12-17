@@ -411,6 +411,19 @@ pub const o_rdonly = 0;
 - 数组字段用 `[N]T`，函数参数中的数组退化为 `[*c]T`。
 - 已用 Zig 0.17.1 编译，并通过 `@sizeOf` / `@offsetOf` 校验布局。
 
+### 4.6 Goose（实验性）
+
+Goose 的 C 互操作只有 `extern fn`，没有 include 或 extern 全局。
+
+- 文件：`<out>/goose/<pkg>.goose`。
+- 结构体：仅 flat 类型，按 IR 偏移插入 `_pad_N: u8[len],` 字段。
+- 函数：`extern fn <name>(<params>) -> <ret>;`，参数名为 `pN`。
+- 常量与枚举成员：`const NAME = value;`。
+- 全局变量：只输出注释（Goose 无 extern 全局语法）。
+- 不支持：union、变参、函数指针、返回指针/切片、非 flat 结构体（注释 + stderr warning）。
+- 类型名只把首字母大写（与 C3 的原因相同）。
+- 本机未安装 Goose，生成结果尚未用 `goose` 编译验证。
+
 ---
 
 ## 5. 命名与类型映射

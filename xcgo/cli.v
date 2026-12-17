@@ -175,7 +175,7 @@ pub fn parse_cli(raw_args []string) !CliOptions {
 
 pub fn valid_langs(langs []string) ! {
 	for l in langs {
-		if l !in ['v', 'c', 'go', 'c3', 'zig'] {
+		if l !in ['v', 'c', 'go', 'c3', 'zig', 'goose'] {
 			return error('unknown language: ${l}')
 		}
 	}

@@ -26,6 +26,8 @@ pub fn generate(ir &Ir, spec &InputSpec) ![]string {
 			files << gen_zig(ir, spec, opts)!
 		} else if lang == 'c3' {
 			files << gen_c3(ir, spec, opts)!
+		} else if lang == 'goose' {
+			files << gen_goose(ir, spec, opts)!
 		} else {
 			return error('backend not implemented yet: ${lang}')
 		}

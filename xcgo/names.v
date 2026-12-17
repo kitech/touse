@@ -18,6 +18,14 @@ pub fn (mut s NameSet) claim(name string, what string) ! {
 	s.used[name] = what
 }
 
+// cap_first uppercases only the first letter (C3/Goose type naming).
+fn cap_first(name string) string {
+	if name == '' {
+		return name
+	}
+	return name[0..1].to_upper() + name[1..]
+}
+
 // bind_name applies the user prefix without changing the C name's case.
 fn bind_name(prefix string, name string) string {
 	return prefix + name

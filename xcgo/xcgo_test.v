@@ -275,6 +275,25 @@ fn test_name_collision() {
 	}
 }
 
+fn test_goose_output() {
+	d := os.join_path(os.temp_dir(), 'xcgo-goose-${os.getpid()}')
+	ir := sample_ir()
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+	txt := os.read_file(gen_goose(ir, spec, opts) or { panic(err) }) or { panic(err) }
+	assert txt.contains('extern fn puts(p0: i32) -> i32;')
+	assert txt.contains('struct Stat {')
+	assert txt.contains('const O_RDONLY = 0;')
+	assert txt.contains('const RED = 1;')
+	assert txt.contains('// errno: C global (Goose has no extern globals)')
+}
+
 fn test_prefix_names() {
 	d := os.join_path(os.temp_dir(), 'xcgo-prefix-${os.getpid()}')
 	ir := sample_ir()
