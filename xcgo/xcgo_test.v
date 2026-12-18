@@ -294,6 +294,30 @@ fn test_goose_output() {
 	assert txt.contains('// errno: C global (Goose has no extern globals)')
 }
 
+fn test_goose_check_when_available() {
+	goose := os.find_abs_path_of_executable('goose') or { return }
+	d := os.join_path(os.temp_dir(), 'xcgo-goose-check-${os.getpid()}')
+	ir := sample_ir()
+	spec := InputSpec{
+		preamble: '#include <stdio.h>'
+		package:  'demo'
+	}
+	opts := GenOptions{
+		out_dir:  d
+		package_: 'demo'
+	}
+	path := gen_goose(ir, spec, opts) or { panic(err) }
+	mut p := os.new_process(goose)
+	p.set_args(['check', path])
+	p.set_redirect_stdio()
+	p.run()
+	stderr := p.stderr_slurp()
+	p.wait()
+	code := p.code
+	p.close()
+	assert code == 0, stderr
+}
+
 fn test_prefix_names() {
 	d := os.join_path(os.temp_dir(), 'xcgo-prefix-${os.getpid()}')
 	ir := sample_ir()

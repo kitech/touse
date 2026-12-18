@@ -422,7 +422,14 @@ Goose 的 C 互操作只有 `extern fn`，没有 include 或 extern 全局。
 - 全局变量：只输出注释（Goose 无 extern 全局语法）。
 - 不支持：union、变参、函数指针、返回指针/切片、非 flat 结构体（注释 + stderr warning）。
 - 类型名只把首字母大写（与 C3 的原因相同）。
-- 本机未安装 Goose，生成结果尚未用 `goose` 编译验证。
+- 已用 Goose v2026.6 的 `goose check` 验证生成结果与使用代码：
+  ```goose
+  extern fn hypot(x: f64, y: f64) -> f64;
+
+  fn compute() -> f64 {
+      return hypot(3.0, 4.0);
+  }
+  ```
 
 ---
 

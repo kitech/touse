@@ -265,13 +265,16 @@ pub mut:
 	out       string
 	dir       string
 	backend   string
-	header    string
-	headers   []string
-	max_speed string
-	max_tries int
-	format    string
-	pause     bool
-	force     bool
+	header     string
+	headers    []string
+	cookie     string
+	referer    string
+	user_agent string
+	max_speed  string
+	max_tries  int
+	format     string
+	pause      bool
+	force      bool
 }
 
 fn api_error(mut res http.Response, status int, code string, msg string, rev u64) {
@@ -864,6 +867,9 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut out := p.first('out')
 	mut backend := p.first('backend')
 	mut headers := p.all('header')
+	mut cookie := p.first('cookie')
+	mut referer := p.first('referer')
+	mut user_agent := p.first('user_agent')
 	mut max_speed := p.first('max_speed')
 	mut max_tries := p.first('max_tries').int()
 	mut format := p.first('format')
@@ -893,6 +899,15 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 			headers << jr.header
 		}
 		headers << jr.headers
+		if jr.cookie != '' {
+			cookie = jr.cookie
+		}
+		if jr.referer != '' {
+			referer = jr.referer
+		}
+		if jr.user_agent != '' {
+			user_agent = jr.user_agent
+		}
 		if jr.max_speed != '' {
 			max_speed = jr.max_speed
 		}
@@ -956,6 +971,15 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	task_backend := if backend != '' { backend } else { conf.backend }
 	if task_backend == 'aria2' {
 		a.ensure_aria2()
+	}
+	if cookie != '' {
+		headers << 'Cookie: ${cookie}'
+	}
+	if referer != '' {
+		headers << 'Referer: ${referer}'
+	}
+	if user_agent != '' {
+		headers << 'User-Agent: ${user_agent}'
 	}
 	task := a.manager.add(AddTaskOptions{
 		urls:      valid
@@ -1203,6 +1227,9 @@ fn same_origin(req &http.Request) bool {
 	if origin := req.header('origin') {
 		if origin == '' || origin == 'null' {
 			return false
+		}
+		if origin.starts_with('moz-extension://') || origin.starts_with('chrome-extension://') {
+			return true
 		}
 		u := urllib.parse(origin) or { return false }
 		return u.host == host
