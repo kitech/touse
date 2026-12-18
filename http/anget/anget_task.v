@@ -50,6 +50,7 @@ pub mut:
 	out            string
 	dir            string
 	headers        []string
+	proxy          string
 	total          i64
 	done           i64
 	speed          i64
@@ -93,6 +94,8 @@ pub mut:
 	urls          []string
 	out           string
 	dir           string
+	headers       []string
+	proxy         string
 	total         i64
 	done          i64
 	speed         i64
@@ -126,6 +129,8 @@ fn (t &Task) view() TaskView {
 		urls:          t.urls.clone()
 		out:           t.out
 		dir:           t.dir
+		headers:       t.headers.clone()
+		proxy:         t.proxy
 		total:         t.total
 		done:          t.done
 		speed:         t.speed
@@ -181,6 +186,7 @@ pub mut:
 	dir       string
 	backend   string
 	headers   []string
+	proxy     string
 	max_speed i64
 	max_tries int
 	format    string
@@ -283,6 +289,7 @@ pub fn (m &TaskManager) add(opts AddTaskOptions) !Task {
 		out:         out
 		dir:         opts.dir
 		headers:     opts.headers
+		proxy:       opts.proxy
 		max_speed:   opts.max_speed
 		max_tries:   opts.max_tries
 		format:      opts.format

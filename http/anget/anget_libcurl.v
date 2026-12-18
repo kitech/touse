@@ -136,8 +136,9 @@ fn libcurl_attempt(mgr &TaskManager, id string, opts DownloadOptions, allow_resu
 	if opts.connect_timeout > 0 {
 		c.timeout(opts.connect_timeout)
 	}
-	if opts.proxy != '' {
-		c.proxy(opts.proxy)
+	proxy := if t.proxy != '' { t.proxy } else { opts.proxy }
+	if proxy != '' {
+		c.proxy(proxy)
 	}
 	for h in t.headers {
 		c.header_line(h)

@@ -143,7 +143,7 @@ order = asc | desc
 - `removed`：自 `since` 以来被删除的 id 列表（软删除的 tombstone）。
 - 每个任务带 `updated_rev`；`limit` 有上限（默认 50，最大 200）。
 
-`POST /tasks` 参数：`url`（必填，可重复/换行）、`out`、`dir`、`backend`、`header`（可重复）、`cookie`、`referer`、`user_agent`、`proxy`、`max_speed`、`max_tries`、`pause`。
+`POST /tasks` 参数：`url`（必填，可重复/换行）、`out`、`backend`、`header`（可重复）、`cookie`、`referer`、`user_agent`、`proxy`、`max_speed`、`max_tries`、`pause`。任务级 `dir` 不支持，下载目录由 `/config` 的 `download_dir` 统一配置。
 
 `POST /tasks/bulk`：
 

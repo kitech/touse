@@ -270,6 +270,7 @@ pub mut:
 	cookie     string
 	referer    string
 	user_agent string
+	proxy      string
 	max_speed  string
 	max_tries  int
 	format     string
@@ -862,6 +863,16 @@ fn (a &App) handle_api(sub string, mut req http.Request, mut res http.Response) 
 	api_error(mut res, 404, 'not_found', 'unknown endpoint: ${sub}', rev)
 }
 
+fn has_header(headers []string, name string) bool {
+	prefix := '${name.to_lower()}:'
+	for h in headers {
+		if h.trim_space().to_lower().starts_with(prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut urls := p.all('url')
 	mut out := p.first('out')
@@ -870,6 +881,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	mut cookie := p.first('cookie')
 	mut referer := p.first('referer')
 	mut user_agent := p.first('user_agent')
+	mut proxy := p.first('proxy')
 	mut max_speed := p.first('max_speed')
 	mut max_tries := p.first('max_tries').int()
 	mut format := p.first('format')
@@ -907,6 +919,9 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		}
 		if jr.user_agent != '' {
 			user_agent = jr.user_agent
+		}
+		if jr.proxy != '' {
+			proxy = jr.proxy
 		}
 		if jr.max_speed != '' {
 			max_speed = jr.max_speed
@@ -972,13 +987,13 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 	if task_backend == 'aria2' {
 		a.ensure_aria2()
 	}
-	if cookie != '' {
+	if cookie != '' && !has_header(headers, 'cookie') {
 		headers << 'Cookie: ${cookie}'
 	}
-	if referer != '' {
+	if referer != '' && !has_header(headers, 'referer') {
 		headers << 'Referer: ${referer}'
 	}
-	if user_agent != '' {
+	if user_agent != '' && !has_header(headers, 'user-agent') {
 		headers << 'User-Agent: ${user_agent}'
 	}
 	task := a.manager.add(AddTaskOptions{
@@ -987,6 +1002,7 @@ fn (a &App) add_task(p Params, mut req http.Request, mut res http.Response) ! {
 		dir:       dir
 		backend:   task_backend
 		headers:   headers
+		proxy:     proxy
 		max_speed: parse_size(max_speed)
 		max_tries: max_tries
 		format:    format

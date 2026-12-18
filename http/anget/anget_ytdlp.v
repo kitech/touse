@@ -72,9 +72,10 @@ fn ytdlp_run(mgr &TaskManager, id string, opts DownloadOptions) {
 	if !opts.ytdlp_playlist {
 		args << '--no-playlist'
 	}
-	if opts.proxy != '' {
+	proxy := if t.proxy != '' { t.proxy } else { opts.proxy }
+	if proxy != '' {
 		args << '--proxy'
-		args << opts.proxy
+		args << proxy
 	}
 	if t.max_speed > 0 {
 		args << '--limit-rate'

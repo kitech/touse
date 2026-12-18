@@ -216,7 +216,7 @@ pub fn (c &Aria2Client) get_version() !string {
 	return r.result.version
 }
 
-pub fn (c &Aria2Client) add_uri(urls []string, options map[string]string) !string {
+pub fn (c &Aria2Client) add_uri(urls []string, options map[string]string, headers []string) !string {
 	mut uj := []string{}
 	for u in urls {
 		uj << json.encode(u)
@@ -224,6 +224,13 @@ pub fn (c &Aria2Client) add_uri(urls []string, options map[string]string) !strin
 	mut oj := []string{}
 	for k, v in options {
 		oj << json.encode(k) + ':' + json.encode(v)
+	}
+	if headers.len > 0 {
+		mut hj := []string{}
+		for h in headers {
+			hj << json.encode(h)
+		}
+		oj << json.encode('header') + ':[' + hj.join(',') + ']'
 	}
 	params := c.token() + ',[' + uj.join(',') + '],{' + oj.join(',') + '}'
 	text := c.rpc('aria2.addUri', params)!
@@ -433,10 +440,11 @@ pub fn aria2_run(mgr &TaskManager, client &Aria2Client, id string, opts Download
 	if client.min_split_size != '' {
 		o['min-split-size'] = client.min_split_size
 	}
-	if t.headers.len > 0 {
-		o['header'] = t.headers[0]
+	proxy := if t.proxy != '' { t.proxy } else { opts.proxy }
+	if proxy != '' {
+		o['all-proxy'] = proxy
 	}
-	gid := client.add_uri(t.urls, o) or {
+	gid := client.add_uri(t.urls, o, t.headers) or {
 		mgr.append_log(id, 'aria2: submit failed: ${err.msg()}')
 		u := if t.urls.len > 0 { t.urls[0] } else { '' }
 		mgr.mark_error_ex(id, TaskError{

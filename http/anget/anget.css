@@ -73,7 +73,7 @@ h3 { font-size: 13px; margin: 0 0 8px 0; }
 .detail-close { float: right; }
 .detail-table { width: 100%; border-collapse: collapse; }
 .detail-table th { width: 180px; text-align: left; padding: 3px 6px; vertical-align: top; font-weight: normal; }
-.detail-table td { padding: 3px 6px; word-break: break-all; }
+.detail-table td { padding: 3px 6px; word-break: break-all; white-space: pre-wrap; }
 .detail-limit { margin: 8px 0; }
 .task-log { margin: 8px 0 0 0; padding: 6px; min-height: 40px; max-height: 220px; overflow: auto; font-size: 11px; white-space: pre-wrap; }
 .theme-dark .task-log { background: #1a1a1a; border: 1px solid #3c3c3c; color: #bdbdbd; }

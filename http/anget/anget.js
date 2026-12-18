@@ -749,6 +749,8 @@
 		addDetailRow(tbl, '标题', t.title || '-');
 		addDetailRow(tbl, '格式', t.format || '默认');
 		addDetailRow(tbl, '目录 / 文件', t.dir + ' / ' + t.out);
+		addDetailRow(tbl, '代理', t.proxy || '默认（全局配置）');
+		addDetailRow(tbl, 'Headers', t.headers && t.headers.length ? t.headers.join('\n') : '无');
 		addDetailRow(tbl, '大小', taskSizeText(t) + ' (' + percent(t) + '%)');
 		addDetailRow(tbl, '速度 / 平均 / 剩余', fmtSpeed(t.speed) + ' / ' + fmtSpeed(t.avg_speed) + ' / ' + fmtEta(t.eta));
 		var rz = el('span', '', t.resumable ? '是' : '否');
