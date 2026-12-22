@@ -1,5 +1,9 @@
 module bdb
 
+$if macos {
+#flag -I /opt/local/include/db53
+#flag -L /opt/local/lib/db53
+}
 #flag -ldb
 #include <db.h>
 
@@ -584,7 +588,7 @@ pub const LOG_BUFFER_FULL	= (-30991)    // /* In-memory log buffer full. */
 pub const LOG_VERIFY_BAD	= (-30990)    // /* Log verification failed. */
 pub const META_CHKSUM_FAIL	= (-30989)    // /* Metadata page checksum failed. */
 pub const NOSERVER		    = (-30988)    // /* Server panic return. */
-pub const NOTFOUND		    = (-30987)    // /* Key/data pair not found (EOF). */
+pub const NOTFOUND		    = C.DB_NOTFOUND    // /* Key/data pair not found (EOF). */
 pub const OLD_VERSION		= (-30986)    // /* Out-of-date version. */
 pub const PAGE_NOTFOUND	    = (-30985)    // /* Requested page not found. */
 pub const REP_DUPMASTER	    = (-30984)    // /* There are two masters. */

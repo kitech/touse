@@ -64,7 +64,7 @@ pub fn (symoradr Symbol) resolve() voidptr {
         voidptr { adr = symoradr }
         usize { adr = voidptr(symoradr) }
     }
-    if adr == vnil {log.warn("adr nil for sym $symoradr")}
+    if adr == vnil {log.warn("adr nil for sym $symoradr"); panic('wtt') }
     return adr
 }
 // call in one step, by pass fnptr or fnname, and use native args syntax
@@ -334,6 +334,7 @@ pub fn ffity_ofany(arg Anyer) int {
 		i64 { fficty = ctype_sint64 }
 		u64 { fficty = ctype_uint64 }
 		u32 { fficty = ctype_sint32 }
+		i32 { fficty = ctype_sint32 }
 		i16 { fficty = ctype_sint16 }
 		i8 { fficty = ctype_sint8 }
 		// C 中没有bool类型，是整数类型，所以对C函数应该可能。
@@ -358,11 +359,14 @@ pub fn ffity_ofany(arg Anyer) int {
 					warnit = false
 					fficty = ctype_pointer
 				}
+			} else if tyname == 'NullIsEmptyStruct' {
+				warnit = false
+				fficty = ctype_pointer
 			} else if tyname.count('.') == 0 { // builtin struct or ref
 
 			}
 			if warnit {
-                log.warn('not support ${arg}, $tyname, isptr ${arg.isptr()}')
+                log.warn('not support |${arg}|, |$tyname|, isptr ${arg.isptr()}')
             }
 		}
 	}
