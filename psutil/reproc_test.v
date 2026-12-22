@@ -318,3 +318,15 @@ fn test_drain() {
 	assert r == 0
 	p.destroy()
 }
+
+fn test_destroy_twice() {
+	if !reproc_test_available() {
+		return
+	}
+	mut p := Reproc.new()
+	p = p.destroy()
+	p = p.destroy()
+	mut q := Reproc.from(ProcessType(os.getpid()))
+	q = q.destroy()
+	q = q.destroy()
+}

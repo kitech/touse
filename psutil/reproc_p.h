@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdlib.h>
 
 
 #if defined(_WIN32)
@@ -185,5 +186,27 @@ static inline reproc_options reproc_options_zero(void) {
 
 /* reproc_dyn.c: 读取目标库的数据符号（错误常量等），不产生链接依赖。 */
 int reproc_dyn_const(const char *name);
+
+/* 创建一个无效但可交给 reproc_destroy 的对象（reproc_new 失败时使用）。 */
+static inline struct reproc_t_emu *reproc_emu_invalid(void) {
+  struct reproc_t_emu *process = (struct reproc_t_emu *) calloc(1, sizeof(struct reproc_t_emu));
+  if (!process) {
+    return NULL;
+  }
+#if defined(_WIN32)
+  process->handle = NULL;
+#else
+  process->handle = (process_type) -1;
+#endif
+  process->pipe.in = (pipe_type) -1;
+  process->pipe.out = (pipe_type) -1;
+  process->pipe.err = (pipe_type) -1;
+  process->pipe.exit_ = (pipe_type) -1;
+  process->child.out = (pipe_type) -1;
+  process->child.err = (pipe_type) -1;
+  process->status = -1;
+  process->deadline = -1;
+  return process;
+}
 
 #endif _REPROC_P_H_

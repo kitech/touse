@@ -61,6 +61,7 @@ fn C.reproc_dyn_from_exact() bool
 fn C.reproc_pid_kind(ProcessType) int
 fn C.reproc_options_zero() Reproc_options
 fn C.reproc_dyn_const(&char) int
+fn C.reproc_emu_invalid() &Reproc
 pub fn Reproc.new() &Reproc {
     p := C.reproc_new()
     // C.memset(p, -1, sizeof(Reproc))
@@ -75,7 +76,7 @@ pub const reproc_pid_normal = 2
 pub fn Reproc.from(val ProcessType) &Reproc {
     p := C.reproc_new()
     if isnil(p) {
-        return &Reproc{}
+        return C.reproc_emu_invalid()
     }
     if C.reproc_dyn_from_check() != 0 || C.reproc_pid_kind(val) != reproc_pid_normal {
         return p
@@ -85,12 +86,17 @@ pub fn Reproc.from(val ProcessType) &Reproc {
     return p
 }
 
-pub fn (p &Reproc) destroy() {
+// destroy 释放对象；返回 NULL。与 reproc_destroy 一致，
+// 用 p = p.destroy() 可以在同一变量上安全地重复调用。
+pub fn (p &Reproc) destroy() &Reproc {
+	if isnil(p) {
+		return p
+	}
 	if p.status == -5 {
 		p.stop(StopActions.new()) or {}
 		p.status = -1
 	}
-	C.reproc_destroy(p)
+	return C.reproc_destroy(p)
 }
 
 pub fn (p &Reproc) pid() int {
