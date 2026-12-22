@@ -60,6 +60,7 @@ fn C.reproc_dyn_from_check() int
 fn C.reproc_dyn_from_exact() bool
 fn C.reproc_pid_kind(ProcessType) int
 fn C.reproc_options_zero() Reproc_options
+fn C.reproc_dyn_const(&char) int
 pub fn Reproc.new() &Reproc {
     p := C.reproc_new()
     // C.memset(p, -1, sizeof(Reproc))
@@ -384,4 +385,85 @@ pub fn (p &Reproc) poll(interests int, timeout ?time.Duration) !int {
 		return errorwc(reproc_strerror(rv).tosref(), rv)
 	}
 	return int(source.events)
+}
+
+// reproc_const 读取 libreproc 的 int 数据符号（REPROC_EINVAL、REPROC_ETIMEDOUT 等）。
+// 符号不存在或库未加载时返回 0。
+pub fn reproc_const(name string) int {
+	return C.reproc_dyn_const(name.str)
+}
+
+pub struct C.reproc_sink {
+pub mut:
+	function voidptr
+	context  voidptr
+}
+
+pub struct ProcOutput {
+pub mut:
+	code int
+	out  string
+	err  string
+}
+
+fn C.reproc_drain(&Reproc, C.reproc_sink, C.reproc_sink) int
+fn C.reproc_sink_string(voidptr) C.reproc_sink
+fn C.reproc_sink_discard() C.reproc_sink
+fn C.reproc_free(voidptr) voidptr
+
+// drain 读取 stdout/stderr 直到两个流关闭（reproc_drain）。
+pub fn (p &Reproc) drain() !ProcOutput {
+	mut out := unsafe { &char(nil) }
+	mut err := unsafe { &char(nil) }
+	rv := C.reproc_drain(p, C.reproc_sink_string(voidptr(&out)), C.reproc_sink_string(voidptr(&err)))
+	o := if isnil(out) { '' } else { charptr(out).tosdup() }
+	e := if isnil(err) { '' } else { charptr(err).tosdup() }
+	C.reproc_free(voidptr(out))
+	C.reproc_free(voidptr(err))
+	if rv < 0 {
+		return errorwc(reproc_strerror(rv).tosref(), rv)
+	}
+	return ProcOutput{ code: rv, out: o, err: e }
+}
+
+// run 启动进程并等待退出；与 reproc_run 一致，未指定 discard 时重定向到父进程。
+pub fn run(argv []string, options ReprocOptions) !int {
+	mut opts := options
+	if !opts.redirect_discard {
+		opts.redirect_parent = true
+	}
+	p := Reproc.new()
+	p.start(argv, opts) or {
+		p.destroy()
+		return err
+	}
+	p.drain() or {
+		p.destroy()
+		return err
+	}
+	code := p.wait(none) or {
+		p.destroy()
+		return err
+	}
+	p.destroy()
+	return code
+}
+
+// run_ex 启动进程、drain 输出并等待退出（reproc_run_ex 的实现顺序）。
+pub fn run_ex(argv []string, options ReprocOptions) !ProcOutput {
+	p := Reproc.new()
+	p.start(argv, options) or {
+		p.destroy()
+		return err
+	}
+	mut res := p.drain() or {
+		p.destroy()
+		return err
+	}
+	res.code = p.wait(none) or {
+		p.destroy()
+		return err
+	}
+	p.destroy()
+	return res
 }

@@ -26,6 +26,7 @@ enum {
 };
 
 #include <reproc/reproc.h>
+#include <reproc/drain.h>
 
 struct reproc_t_emu {
   process_type handle;
@@ -181,5 +182,8 @@ static inline reproc_options reproc_options_zero(void) {
   reproc_options options = { 0 };
   return options;
 }
+
+/* reproc_dyn.c: 读取目标库的数据符号（错误常量等），不产生链接依赖。 */
+int reproc_dyn_const(const char *name);
 
 #endif _REPROC_P_H_

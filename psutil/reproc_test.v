@@ -251,3 +251,70 @@ fn test_wait_timeout() {
 	p.wait(none) or {}
 	p.destroy()
 }
+
+fn test_reproc_const() {
+	if !reproc_test_available() {
+		return
+	}
+	assert reproc_const('REPROC_EINVAL') < 0
+	assert reproc_const('REPROC_ETIMEDOUT') < 0
+	assert reproc_const('REPROC_INFINITE') == -1
+	assert reproc_const('REPROC_DEADLINE') == -2
+	assert reproc_const('REPROC_SIGKILL') > 0
+	assert reproc_const('REPROC_NO_SUCH_SYMBOL') == 0
+}
+
+fn test_run() {
+	if !reproc_test_available() {
+		return
+	}
+	code := run(['/bin/sh', '-c', 'exit 6'], ReprocOptions{
+		redirect_discard: true
+	}) or {
+		assert false
+		return
+	}
+	assert code == 6
+}
+
+fn test_run_ex_output() {
+	if !reproc_test_available() {
+		return
+	}
+	res := run_ex(['/bin/sh', '-c', 'printf out; printf err >&2; exit 5'], ReprocOptions{
+		redirect_out: RedirectConfig{ kind: .pipe }
+		redirect_err: RedirectConfig{ kind: .pipe }
+	}) or {
+		assert false
+		return
+	}
+	assert res.code == 5
+	assert res.out == 'out'
+	assert res.err == 'err'
+}
+
+fn test_drain() {
+	if !reproc_test_available() {
+		return
+	}
+	p := Reproc.new()
+	p.start(['/bin/sh', '-c', 'printf a; printf b >&2'], ReprocOptions{
+		redirect_out: RedirectConfig{ kind: .pipe }
+		redirect_err: RedirectConfig{ kind: .pipe }
+	}) or {
+		assert false
+		return
+	}
+	res := p.drain() or {
+		assert false
+		return
+	}
+	assert res.out == 'a'
+	assert res.err == 'b'
+	r := p.wait(2 * time.second) or {
+		assert false
+		return
+	}
+	assert r == 0
+	p.destroy()
+}
