@@ -1,5 +1,6 @@
 module psutil
 
+import time
 import vcp.venv
 
 
@@ -113,4 +114,86 @@ pub fn (p &Reproc) terminate() ! {
     if rv != 0 { 
         return errorwc(reproc_strerror(rv).tosref(), rv)
     }
+}
+
+pub enum Stop {
+	noop
+	wait
+	terminate
+	kill
+}
+
+pub struct StopAction {
+pub mut:
+	action  Stop
+	timeout time.Duration
+}
+
+pub struct StopActions {
+pub mut:
+	first  StopAction
+	second StopAction
+	third  StopAction
+}
+
+// 常用组合：TERM 等 3s，再 KILL 等 1s。
+pub fn StopActions.new() StopActions {
+	return StopActions{
+		first:  StopAction{ action: .terminate, timeout: 3 * time.second }
+		second: StopAction{ action: .kill, timeout: 1 * time.second }
+		third:  StopAction{ action: .noop }
+	}
+}
+
+fn (a StopActions) c_actions() reproc_stop_actions {
+	return C.reproc_stop_actions{
+		first:  C.reproc_stop_action{ action: i32(int(a.first.action)), timeout: i32(a.first.timeout.milliseconds()) }
+		second: C.reproc_stop_action{ action: i32(int(a.second.action)), timeout: i32(a.second.timeout.milliseconds()) }
+		third:  C.reproc_stop_action{ action: i32(int(a.third.action)), timeout: i32(a.third.timeout.milliseconds()) }
+	}
+}
+
+// stop 按 reproc 的原样方式传参：reproc_stop(process, stop_actions)。
+// 外部进程没有 reproc 的 exit 管道，waitpid 也会 ECHILD，因此按同一动作序列执行。
+pub fn (p &Reproc) stop(actions StopActions) !int {
+	if p.status == -5 {
+		// 外部进程：没有 reproc 的 exit 管道，waitpid 也会 ECHILD。
+		// 按 reproc_stop 的同一动作序列自动处理。
+		for a in [actions.first, actions.second, actions.third] {
+			match a.action {
+				.noop {
+					continue
+				}
+				.wait {}
+				.terminate {
+					p.terminate()!
+				}
+				.kill {
+					p.kill()!
+				}
+			}
+			if a.timeout > 0 {
+				if p.wait_exit(a.timeout) {
+					return 0
+				}
+			}
+		}
+		return 0
+	}
+	rv := C.reproc_stop(p, actions.c_actions())
+	if rv < 0 {
+		return errorwc(reproc_strerror(i32(rv)).tosref(), rv)
+	}
+	return rv
+}
+
+fn (p &Reproc) wait_exit(timeout time.Duration) bool {
+	deadline := time.now().unix_milli() + timeout.milliseconds()
+	for pid_exists(p.pid()) {
+		if time.now().unix_milli() >= deadline {
+			return false
+		}
+		time.sleep(20 * time.millisecond)
+	}
+	return true
 }

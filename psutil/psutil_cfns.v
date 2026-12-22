@@ -218,7 +218,7 @@ pub type Reproc_stop_actions = C.reproc_stop_actions
 
 
 // int reproc_stop(reproc_t *, reproc_stop_actions)
-fn C.reproc_stop(... voidptr) int32
+fn C.reproc_stop(voidptr, reproc_stop_actions) int
 
 // int reproc_stop(reproc_t *, reproc_stop_actions)
 /*

@@ -1,6 +1,7 @@
 module psutil
 
 import os
+import time
 
 fn reproc_test_available() bool {
 	return C.reproc_libok()
@@ -58,4 +59,36 @@ fn test_from_special_values() {
 		}
 		assert got_error
 	}
+}
+
+fn test_stop_actions_values() {
+	a := StopActions.new()
+	assert a.first.action == .terminate
+	assert a.first.timeout == 3 * time.second
+	assert a.second.action == .kill
+	assert a.third.action == .noop
+	ca := a.c_actions()
+	assert ca.first.timeout == i32(3000)
+	assert ca.second.timeout == i32(1000)
+}
+
+fn test_stop_external() {
+	if !reproc_test_available() {
+		return
+	}
+	res := os.execute("sh -c 'sleep 30 & echo $!'")
+	if res.exit_code != 0 {
+		return
+	}
+	pid := res.output.trim_space().int()
+	if pid <= 0 {
+		return
+	}
+	p := Reproc.from(ProcessType(pid))
+	actions := StopActions{
+		first:  StopAction{ action: .terminate, timeout: 3 * time.second }
+		second: StopAction{ action: .kill, timeout: 3 * time.second }
+	}
+	p.stop(actions) or { assert false }
+	assert !pid_exists(pid)
 }
