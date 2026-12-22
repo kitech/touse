@@ -314,3 +314,74 @@ pub fn (p &Reproc) start(argv []string, options ReprocOptions) !int {
 	}
 	return rv
 }
+
+pub enum Stream {
+	stdin
+	stdout
+	stderr
+}
+
+pub const reproc_event_in = 1 << 0
+pub const reproc_event_out = 1 << 1
+pub const reproc_event_err = 1 << 2
+pub const reproc_event_exit = 1 << 3
+pub const reproc_event_deadline = 1 << 4
+
+fn timeout_ms(timeout ?time.Duration) int32 {
+	if t := timeout {
+		return i32(t.milliseconds())
+	}
+	return -1 // REPROC_INFINITE
+}
+
+// wait 等待子进程退出；timeout 为 none 时无限等待，some(0) 只检查状态。
+pub fn (p &Reproc) wait(timeout ?time.Duration) !int {
+	rv := C.reproc_wait(p, timeout_ms(timeout))
+	if rv < 0 {
+		return errorwc(reproc_strerror(rv).tosref(), rv)
+	}
+	return int(rv)
+}
+
+// read 从子进程的 stdout/stderr 读取最多 max 字节。
+pub fn (p &Reproc) read(stream Stream, max int) ![]u8 {
+	if max <= 0 {
+		return error('max must be positive')
+	}
+	mut buf := []u8{len: max}
+	n := C.reproc_read(p, i32(int(stream)), voidptr(buf.data), usize(max))
+	if n < 0 {
+		return errorwc(reproc_strerror(n).tosref(), n)
+	}
+	return buf[..int(n)]
+}
+
+// write 写入子进程 stdin。
+pub fn (p &Reproc) write(data []u8) !int {
+	n := C.reproc_write(p, voidptr(data.data), usize(data.len))
+	if n < 0 {
+		return errorwc(reproc_strerror(n).tosref(), n)
+	}
+	return int(n)
+}
+
+// close 关闭子进程的标准流（reproc_close）。
+pub fn (p &Reproc) close(stream Stream) ! {
+	rv := C.reproc_close(p, i32(int(stream)))
+	if rv < 0 {
+		return errorwc(reproc_strerror(rv).tosref(), rv)
+	}
+}
+
+// poll 等待一个事件；timeout 为 none 时无限等待。
+pub fn (p &Reproc) poll(interests int, timeout ?time.Duration) !int {
+	mut source := C.reproc_event_source{
+		process:   voidptr(p)
+		interests: i32(interests)
+	}
+	rv := C.reproc_poll(voidptr(&source), usize(1), timeout_ms(timeout))
+	if rv < 0 {
+		return errorwc(reproc_strerror(rv).tosref(), rv)
+	}
+	return int(source.events)
+}

@@ -175,3 +175,79 @@ fn test_start_input() {
 	assert os.read_file(out) or { '' } == 'abc'
 	os.rm(out) or {}
 }
+
+fn test_wait_read_poll() {
+	if !reproc_test_available() {
+		return
+	}
+	p := Reproc.new()
+	p.start(['/bin/sh', '-c', 'printf abc; exit 4'], ReprocOptions{}) or {
+		assert false
+		return
+	}
+	e := p.poll(reproc_event_out, 2 * time.second) or {
+		assert false
+		return
+	}
+	assert (e & reproc_event_out) != 0
+	data := p.read(.stdout, 16) or {
+		assert false
+		return
+	}
+	assert data == 'abc'.bytes()
+	r := p.wait(2 * time.second) or {
+		assert false
+		return
+	}
+	assert r == 4
+	p.destroy()
+}
+
+fn test_write_close() {
+	if !reproc_test_available() {
+		return
+	}
+	p := Reproc.new()
+	p.start(['/bin/cat'], ReprocOptions{}) or {
+		assert false
+		return
+	}
+	n := p.write('xy'.bytes()) or {
+		assert false
+		return
+	}
+	assert n == 2
+	p.close(.stdin) or { assert false }
+	data := p.read(.stdout, 16) or {
+		assert false
+		return
+	}
+	assert data == 'xy'.bytes()
+	r := p.wait(2 * time.second) or {
+		assert false
+		return
+	}
+	assert r == 0
+	p.destroy()
+}
+
+fn test_wait_timeout() {
+	if !reproc_test_available() {
+		return
+	}
+	p := Reproc.new()
+	p.start(['/bin/sleep', '5'], ReprocOptions{
+		redirect_discard: true
+	}) or {
+		assert false
+		return
+	}
+	r := p.wait(10 * time.millisecond) or {
+		assert err.code() < 0
+		-1
+	}
+	assert r == -1
+	p.kill() or {}
+	p.wait(none) or {}
+	p.destroy()
+}

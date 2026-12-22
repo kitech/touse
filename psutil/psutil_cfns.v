@@ -93,6 +93,7 @@ pub mut:
 pub struct C.reproc_event_source {
 pub mut:
  //   process &reproc_t = unsafe{nil} 	// 0: 8: reproc_t *
+    process voidptr
     interests int32  	// 1: 4: int
     events int32  	// 2: 4: int
 }
@@ -104,6 +105,7 @@ pub mut:
 pub struct C.reproc_event_source {
 pub mut:
    // process &reproc_t = unsafe{nil} 	// 0: 8: reproc_t *
+    process voidptr
     interests int32  	// 1: 4: int
     events int32  	// 2: 4: int
 }
