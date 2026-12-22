@@ -34,6 +34,7 @@ fn test_from_normal_values() {
 	assert p.deadline == -1
 	child.signal_kill()
 	child.wait()
+	p.destroy()
 }
 
 fn test_ptrsize() {
@@ -58,6 +59,7 @@ fn test_from_special_values() {
 			assert err.code() < 0
 		}
 		assert got_error
+		p.destroy()
 	}
 }
 
@@ -76,7 +78,7 @@ fn test_stop_external() {
 	if !reproc_test_available() {
 		return
 	}
-	res := os.execute("sh -c 'sleep 30 & echo $!'")
+	res := os.execute("sh -c 'sleep 30 >/dev/null 2>&1 & echo $!'")
 	if res.exit_code != 0 {
 		return
 	}
@@ -90,5 +92,23 @@ fn test_stop_external() {
 		second: StopAction{ action: .kill, timeout: 3 * time.second }
 	}
 	p.stop(actions) or { assert false }
+	assert !pid_exists(pid)
+	p.destroy()
+}
+
+fn test_destroy_stops_external() {
+	if !reproc_test_available() {
+		return
+	}
+	res := os.execute("sh -c 'sleep 30 >/dev/null 2>&1 & echo $!'")
+	if res.exit_code != 0 {
+		return
+	}
+	pid := res.output.trim_space().int()
+	if pid <= 0 {
+		return
+	}
+	p := Reproc.from(ProcessType(pid))
+	p.destroy()
 	assert !pid_exists(pid)
 }

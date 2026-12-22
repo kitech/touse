@@ -71,27 +71,24 @@ pub const reproc_pid_normal = 2
 // 先做运行时值检测；不匹配或 pid 特殊（0/init/自身）时返回未启动对象，
 // kill/terminate 只会得到 EINVAL，不会向进程组或特殊进程发信号。
 pub fn Reproc.from(val ProcessType) &Reproc {
-    p := &Reproc{}
-    p.status = -1
+    p := C.reproc_new()
+    if isnil(p) {
+        return &Reproc{}
+    }
     if C.reproc_dyn_from_check() != 0 || C.reproc_pid_kind(val) != reproc_pid_normal {
         return p
     }
-    e := C.reproc_new()
-    if isnil(e) {
-        return p
-    }
     p.handle = val
-    p.pipe.in = e.pipe.in
-    p.pipe.out = e.pipe.out
-    p.pipe.err = e.pipe.err
-    p.pipe.exit_ = e.pipe.exit_
-    p.child.out = e.child.out
-    p.child.err = e.child.err
-    p.deadline = e.deadline
-    p.nonblocking = e.nonblocking
     p.status = -5
-    C.reproc_destroy(e)
     return p
+}
+
+pub fn (p &Reproc) destroy() {
+	if p.status == -5 {
+		p.stop(StopActions.new()) or {}
+		p.status = -1
+	}
+	C.reproc_destroy(p)
 }
 
 pub fn (p &Reproc) pid() int {
