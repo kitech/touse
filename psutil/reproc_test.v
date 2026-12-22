@@ -112,3 +112,66 @@ fn test_destroy_stops_external() {
 	p.destroy()
 	assert !pid_exists(pid)
 }
+
+fn test_start_values() {
+	if !reproc_test_available() {
+		return
+	}
+	p := Reproc.new()
+	rv := p.start(['/bin/sh', '-c', 'exit 3'], ReprocOptions{
+		redirect_discard: true
+	}) or {
+		assert false
+		return
+	}
+	assert rv > 0
+	assert p.pid() > 0
+	r := C.reproc_wait(p, 5000)
+	assert r == 3
+	p.destroy()
+}
+
+fn test_start_options() {
+	if !reproc_test_available() {
+		return
+	}
+	out := os.join_path(os.temp_dir(), 'reproc_start_${os.getpid()}.txt')
+	os.rm(out) or {}
+	cmd := r'echo "$MYVAR:$(pwd)" > ' + out
+	p := Reproc.new()
+	p.start(['/bin/sh', '-c', cmd], ReprocOptions{
+		working_directory: os.temp_dir()
+		env_extra:         {
+			'MYVAR': 'hello'
+		}
+		redirect_discard:  true
+	}) or {
+		assert false
+		return
+	}
+	_ := C.reproc_wait(p, 5000)
+	p.destroy()
+	txt := os.read_file(out) or { '' }
+	assert txt.trim_space() == 'hello:${os.temp_dir()}'
+	os.rm(out) or {}
+}
+
+fn test_start_input() {
+	if !reproc_test_available() {
+		return
+	}
+	out := os.join_path(os.temp_dir(), 'reproc_input_${os.getpid()}.txt')
+	os.rm(out) or {}
+	p := Reproc.new()
+	p.start(['/bin/cat'], ReprocOptions{
+		input:         'abc'.bytes()
+		redirect_path: out
+	}) or {
+		assert false
+		return
+	}
+	_ := C.reproc_wait(p, 5000)
+	p.destroy()
+	assert os.read_file(out) or { '' } == 'abc'
+	os.rm(out) or {}
+}

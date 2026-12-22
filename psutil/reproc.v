@@ -59,6 +59,7 @@ fn C.reproc_ptrsize(voidptr) usize
 fn C.reproc_dyn_from_check() int
 fn C.reproc_dyn_from_exact() bool
 fn C.reproc_pid_kind(ProcessType) int
+fn C.reproc_options_zero() Reproc_options
 pub fn Reproc.new() &Reproc {
     p := C.reproc_new()
     // C.memset(p, -1, sizeof(Reproc))
@@ -193,4 +194,123 @@ fn (p &Reproc) wait_exit(timeout time.Duration) bool {
 		time.sleep(20 * time.millisecond)
 	}
 	return true
+}
+
+pub enum Redirect {
+	default
+	pipe
+	parent
+	discard
+	stdout
+	handle
+	file
+	path
+}
+
+pub struct RedirectConfig {
+pub mut:
+	kind Redirect = .default
+	path string
+}
+
+pub struct ReprocOptions {
+pub mut:
+	working_directory ?string
+	env_extend        bool = true
+	env_extra         map[string]string
+	redirect_in       RedirectConfig
+	redirect_out      RedirectConfig
+	redirect_err      RedirectConfig
+	redirect_parent   bool
+	redirect_discard  bool
+	redirect_path     ?string
+	stop              StopActions
+	deadline          time.Duration
+	input             []u8
+	fork              bool
+	nonblocking       bool
+}
+
+fn fill_redirect(cfg RedirectConfig, target &C.reproc_redirect) ! {
+	match cfg.kind {
+		.default {}
+		.pipe {
+			target.@type = i32(int(Redirect.pipe))
+		}
+		.parent {
+			target.@type = i32(int(Redirect.parent))
+		}
+		.discard {
+			target.@type = i32(int(Redirect.discard))
+		}
+		.stdout {
+			target.@type = i32(int(Redirect.stdout))
+		}
+		.path {
+			target.@type = i32(int(Redirect.path))
+			target.path = cfg.path.str
+		}
+		else {
+			return error('redirect ${cfg.kind} is not supported')
+		}
+	}
+}
+
+// start 启动子进程。选项对应 reproc_options：
+// working_directory、env、redirect、stop、deadline、input、fork、nonblocking。
+// 与 reproc_start 一致：成功时父进程返回 >0，fork=true 时子进程返回 0。
+pub fn (p &Reproc) start(argv []string, options ReprocOptions) !int {
+	if argv.len == 0 {
+		return error('argv must not be empty')
+	}
+
+	mut cargv := []&char{}
+	for a in argv {
+		cargv << a.str
+	}
+	cargv << unsafe { &char(nil) }
+
+	mut env_strs := []string{}
+	for k, val in options.env_extra {
+		env_strs << '${k}=${val}'
+	}
+	mut cenv := []&char{}
+	for s in env_strs {
+		cenv << s.str
+	}
+	cenv << unsafe { &char(nil) }
+
+	wd := options.working_directory or { '' }
+	rpath := options.redirect_path or { '' }
+
+	mut o := C.reproc_options_zero()
+	if wd != '' {
+		o.working_directory = wd.str
+	}
+	o.env.behavior = if options.env_extend { 0 } else { 1 }
+	if env_strs.len > 0 {
+		o.env.extra = voidptr(cenv.data)
+	}
+	fill_redirect(options.redirect_in, &o.redirect.in)!
+	fill_redirect(options.redirect_out, &o.redirect.out)!
+	fill_redirect(options.redirect_err, &o.redirect.err)!
+	o.redirect.parent = options.redirect_parent
+	o.redirect.discard = options.redirect_discard
+	if rpath != '' {
+		o.redirect.path = rpath.str
+	}
+	o.stop = options.stop.c_actions()
+	o.deadline = int(options.deadline.milliseconds())
+	if options.input.len > 0 {
+		o.input.data = options.input.data
+		o.input.size = usize(options.input.len)
+	}
+	o.fork = options.fork
+	o.nonblocking = options.nonblocking
+
+	rv := C.reproc_start(p, cargv.data, o)
+	if rv < 0 {
+		return errorwc(reproc_strerror(i32(rv)).tosref(), rv)
+	}
+	return rv
 }

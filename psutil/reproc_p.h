@@ -176,4 +176,10 @@ static inline bool reproc_dyn_from_exact(void) {
 
 
 
+/* 返回零初始化的 reproc_options，避免 V 侧初始化 C 结构体的字段名问题。 */
+static inline reproc_options reproc_options_zero(void) {
+  reproc_options options = { 0 };
+  return options;
+}
+
 #endif _REPROC_P_H_

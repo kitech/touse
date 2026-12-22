@@ -110,12 +110,36 @@ pub mut:
 
 // type Reproc_options C.reproc_options // 270
 @[typedef]
-pub struct C.reproc_options{}
+pub struct C.reproc_options{
+pub mut:
+	working_directory charptr
+	env struct {
+		behavior int
+		extra    voidptr
+	}
+	redirect struct {
+		in      C.reproc_redirect
+		out     C.reproc_redirect
+		err     C.reproc_redirect
+		parent  bool
+		discard bool
+		file    voidptr
+		path    charptr
+	}
+	stop       C.reproc_stop_actions
+	deadline   int
+	input      struct {
+		data &u8
+		size usize
+	}
+	fork        bool
+	nonblocking bool
+}
 pub type Reproc_options = C.reproc_options
 
 
 // int reproc_start(reproc_t *, const char *const *, reproc_options)
-fn C.reproc_start(... voidptr) int32
+fn C.reproc_start(voidptr, voidptr, Reproc_options) int
 
 // int reproc_start(reproc_t *, const char *const *, reproc_options)
 /*
