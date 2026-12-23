@@ -46,26 +46,26 @@ func (this *Mime) AddPart() *MimePart {
 }
 
 func (this *MimePart) Name(name string) CURLcode {
-	cs := C.CString(name)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(name)
+	defer free()
 	return CURLcode(C.curl_mime_name((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Filename(filename string) CURLcode {
-	cs := C.CString(filename)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(filename)
+	defer free()
 	return CURLcode(C.curl_mime_filename((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Type(mimetype string) CURLcode {
-	cs := C.CString(mimetype)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(mimetype)
+	defer free()
 	return CURLcode(C.curl_mime_type((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Encoder(encoding string) CURLcode {
-	cs := C.CString(encoding)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(encoding)
+	defer free()
 	return CURLcode(C.curl_mime_encoder((*C.struct_curl_mimepart)(this.p), cs))
 }
 
@@ -78,8 +78,8 @@ func (this *MimePart) Data(data []byte) CURLcode {
 }
 
 func (this *MimePart) Filedata(filename string) CURLcode {
-	cs := C.CString(filename)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(filename)
+	defer free()
 	return CURLcode(C.curl_mime_filedata((*C.struct_curl_mimepart)(this.p), cs))
 }
 

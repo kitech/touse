@@ -11,19 +11,19 @@ type VersionInfo = C.curl_version_info_data
 
 // ---- 全局 API ----
 
-func Curl_global_init(flags int64) CURLcode {
+func Global_init(flags int64) CURLcode {
 	return CURLcode(C.curl_global_init(C.long(flags)))
 }
 
-func Curl_global_cleanup() {
+func Global_cleanup() {
 	C.curl_global_cleanup()
 }
 
-func Curl_version() string {
+func Version() string {
 	return C.GoString(C.curl_version())
 }
 
-func Curl_version_info(age int) *VersionInfo {
+func Version_info(age int) *VersionInfo {
 	return C.curl_version_info(C.CURLversion(age))
 }
 
@@ -55,17 +55,17 @@ func VersionInfoFeatures(info *VersionInfo) uint {
 	return uint(info.features)
 }
 
-func Curl_easy_strerror(code CURLcode) string {
+func Easy_strerror(code CURLcode) string {
 	return C.GoString(C.curl_easy_strerror(C.CURLcode(code)))
 }
 
-func Curl_free(p unsafe.Pointer) {
+func Free(p unsafe.Pointer) {
 	C.curl_free(p)
 }
 
 // ---- Easy 生命周期 ----
 
-func Curl_easy_init() *Easy {
+func Easy_init() *Easy {
 	p := C.curl_easy_init()
 	if p == nil {
 		return nil
@@ -77,6 +77,7 @@ func (this *Easy) Cleanup() {
 	if this == nil || this.p == nil {
 		return
 	}
+	this.clearState()
 	C.curl_easy_cleanup(this.p)
 	this.p = nil
 }
@@ -85,6 +86,7 @@ func (this *Easy) Reset() {
 	if this == nil || this.p == nil {
 		return
 	}
+	this.clearState()
 	C.curl_easy_reset(this.p)
 }
 
@@ -152,9 +154,9 @@ func (this *Easy) Escape(str string) string {
 	if this == nil || this.p == nil {
 		return ""
 	}
-	cstr := C.CString(str)
-	defer C.free(unsafe.Pointer(cstr))
-	p := C.curl_easy_escape(this.p, cstr, C.int(len(str)))
+	cs, free := cstr(str)
+	defer free()
+	p := C.curl_easy_escape(this.p, cs, C.int(len(str)))
 	if p == nil {
 		return ""
 	}
@@ -166,10 +168,10 @@ func (this *Easy) Unescape(str string) string {
 	if this == nil || this.p == nil {
 		return ""
 	}
-	cstr := C.CString(str)
-	defer C.free(unsafe.Pointer(cstr))
+	cs, free := cstr(str)
+	defer free()
 	var outLen C.int
-	p := C.curl_easy_unescape(this.p, cstr, C.int(len(str)), &outLen)
+	p := C.curl_easy_unescape(this.p, cs, C.int(len(str)), &outLen)
 	if p == nil {
 		return ""
 	}

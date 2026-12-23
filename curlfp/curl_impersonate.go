@@ -13,14 +13,13 @@ extern CURLcode curl_easy_impersonate(CURL *curl, const char *target,
 	int default_headers);
 */
 import "C"
-import "unsafe"
 
 func (this *Easy) Impersonate(target string, defaultHeaders bool) CURLcode {
 	if this == nil || this.p == nil {
 		return CURLE_OK
 	}
-	ctarget := C.CString(target)
-	defer C.free(unsafe.Pointer(ctarget))
+	ctarget, free := cstr(target)
+	defer free()
 	dh := 0
 	if defaultHeaders {
 		dh = 1

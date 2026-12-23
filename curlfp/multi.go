@@ -19,7 +19,7 @@ const (
 	CURLM_BAD_HANDLE         = CURLMcode(C.CURLM_BAD_HANDLE)
 )
 
-func Curl_multi_init() *Multi {
+func Multi_init() *Multi {
 	p := C.curl_multi_init()
 	if p == nil {
 		return nil
@@ -93,6 +93,6 @@ func (this *Multi) Wakeup() CURLMcode {
 	return CURLMcode(C.curl_multi_wakeup(this.p))
 }
 
-func Curl_multi_strerror(code CURLMcode) string {
+func Multi_strerror(code CURLMcode) string {
 	return C.GoString(C.curl_multi_strerror(C.CURLMcode(code)))
 }

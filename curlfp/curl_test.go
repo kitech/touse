@@ -7,23 +7,23 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if code := Curl_global_init(CURL_GLOBAL_DEFAULT); code != CURLE_OK {
-		println("curl_global_init failed:", Curl_easy_strerror(code))
+	if code := Global_init(CURL_GLOBAL_DEFAULT); code != CURLE_OK {
+		println("curl_global_init failed:", Easy_strerror(code))
 		os.Exit(1)
 	}
 	rc := m.Run()
-	Curl_global_cleanup()
+	Global_cleanup()
 	os.Exit(rc)
 }
 
 func TestVersion(t *testing.T) {
-	v := Curl_version()
+	v := Version()
 	if v == "" || !strings.HasPrefix(v, "libcurl/") {
-		t.Fatalf("Curl_version=%q", v)
+		t.Fatalf("Version=%q", v)
 	}
-	info := Curl_version_info(CURLVERSION_NOW)
+	info := Version_info(CURLVERSION_NOW)
 	if info == nil {
-		t.Fatal("Curl_version_info nil")
+		t.Fatal("Version_info nil")
 	}
 	if got := VersionInfoVersion(info); got == "" {
 		t.Fatal("VersionInfoVersion empty")
@@ -33,9 +33,9 @@ func TestVersion(t *testing.T) {
 }
 
 func TestEasyLifecycleAndEscape(t *testing.T) {
-	e := Curl_easy_init()
+	e := Easy_init()
 	if e == nil {
-		t.Fatal("Curl_easy_init nil")
+		t.Fatal("Easy_init nil")
 	}
 	esc := e.Escape("a b&c/d")
 	if esc != "a%20b%26c%2Fd" {
@@ -54,13 +54,13 @@ func TestEasyLifecycleAndEscape(t *testing.T) {
 }
 
 func TestURLAPI(t *testing.T) {
-	u := Curl_url()
+	u := URL_init()
 	if u == nil {
-		t.Fatal("Curl_url nil")
+		t.Fatal("URL_init nil")
 	}
 	defer u.Cleanup()
 	if code := u.Set(CURLUPART_URL, "https://example.com:8443/a/b?x=1#frag", 0); code != CURLUE_OK {
-		t.Fatalf("URL Set: %d %s", int(code), Curl_url_strerror(code))
+		t.Fatalf("URL Set: %d %s", int(code), URL_strerror(code))
 	}
 	if got, code := u.Get(CURLUPART_URL, 0); code != CURLUE_OK || got != "https://example.com:8443/a/b?x=1#frag" {
 		t.Fatalf("URL Get=%q code=%d", got, int(code))
@@ -96,9 +96,9 @@ func TestSlistAndMime(t *testing.T) {
 	}
 	list.Free()
 
-	e := Curl_easy_init()
+	e := Easy_init()
 	if e == nil {
-		t.Fatal("Curl_easy_init nil")
+		t.Fatal("Easy_init nil")
 	}
 	defer e.Cleanup()
 	mime := e.MimeInit()
@@ -110,18 +110,18 @@ func TestSlistAndMime(t *testing.T) {
 		t.Fatal("AddPart nil")
 	}
 	if code := part.Name("field"); code != CURLE_OK {
-		t.Fatalf("Name: %v", Curl_easy_strerror(code))
+		t.Fatalf("Name: %v", Easy_strerror(code))
 	}
 	if code := part.Data([]byte("value123")); code != CURLE_OK {
-		t.Fatalf("Data: %v", Curl_easy_strerror(code))
+		t.Fatalf("Data: %v", Easy_strerror(code))
 	}
 	mime.Free()
 }
 
 func TestMultiAndShare(t *testing.T) {
-	m := Curl_multi_init()
+	m := Multi_init()
 	if m == nil {
-		t.Fatal("Curl_multi_init nil")
+		t.Fatal("Multi_init nil")
 	}
 	running, code := m.Perform()
 	if code != CURLM_OK || running != 0 {
@@ -137,11 +137,11 @@ func TestMultiAndShare(t *testing.T) {
 		t.Fatalf("Cleanup: %d", int(code))
 	}
 
-	sh := Curl_share_init()
+	sh := Share_init()
 	if sh == nil {
-		t.Fatal("Curl_share_init nil")
+		t.Fatal("Share_init nil")
 	}
 	if code := sh.Cleanup(); code != CURLSHE_OK {
-		t.Fatalf("share cleanup: %d %s", int(code), Curl_share_strerror(code))
+		t.Fatalf("share cleanup: %d %s", int(code), Share_strerror(code))
 	}
 }

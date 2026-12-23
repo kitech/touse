@@ -43,7 +43,7 @@ const (
 	CURLUPART_ZONEID   = int(C.CURLUPART_ZONEID)
 )
 
-func Curl_url() *URL {
+func URL_init() *URL {
 	p := C.curl_url()
 	if p == nil {
 		return nil
@@ -88,12 +88,12 @@ func (this *URL) Set(what int, part string, flags uint) CURLUcode {
 	if this == nil || this.p == nil {
 		return CURLUE_OK
 	}
-	cpart := C.CString(part)
-	defer C.free(unsafe.Pointer(cpart))
+	cpart, free := cstr(part)
+	defer free()
 	return CURLUcode(C.curl_url_set((*C.struct_Curl_URL)(this.p), C.CURLUPart(what), cpart,
 		C.uint(flags)))
 }
 
-func Curl_url_strerror(code CURLUcode) string {
+func URL_strerror(code CURLUcode) string {
 	return C.GoString(C.curl_url_strerror(C.CURLUcode(code)))
 }

@@ -31,7 +31,7 @@ const (
 	CURL_LOCK_DATA_PSL         = C.CURL_LOCK_DATA_PSL
 )
 
-func Curl_share_init() *Share {
+func Share_init() *Share {
 	p := C.curl_share_init()
 	if p == nil {
 		return nil
@@ -48,6 +48,6 @@ func (this *Share) Cleanup() CURLSHcode {
 	return code
 }
 
-func Curl_share_strerror(code CURLSHcode) string {
+func Share_strerror(code CURLSHcode) string {
 	return C.GoString(C.curl_share_strerror(C.CURLSHcode(code)))
 }

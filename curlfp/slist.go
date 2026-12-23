@@ -8,8 +8,8 @@ import "C"
 import "unsafe"
 
 func (this *Slist) Append(s string) *Slist {
-	cs := C.CString(s)
-	defer C.free(unsafe.Pointer(cs))
+	cs, free := cstr(s)
+	defer free()
 	var p *C.struct_curl_slist
 	if this != nil {
 		p = (*C.struct_curl_slist)(this.p)

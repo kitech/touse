@@ -6,14 +6,51 @@ package curlfp
 #include <stdint.h>
 */
 import "C"
-import "unsafe"
+import (
+	"runtime/cgo"
+	"unsafe"
+)
 
 type CURLcode = C.CURLcode
 type curl_off_t = C.curl_off_t
 
+// cstr 返回 C 字符串与对应的释放函数。
+func cstr(s string) (*C.char, func()) {
+	p := C.CString(s)
+	return p, func() { C.free(unsafe.Pointer(p)) }
+}
+
+// Offt 用于显式指定 curl_off_t 类型选项值。
+type Offt int64
+
+type callbackSlot struct {
+	h  cgo.Handle
+	ok bool
+}
+
+func (s *callbackSlot) set(h cgo.Handle) {
+	if s.ok {
+		s.h.Delete()
+	}
+	s.h, s.ok = h, true
+}
+
+func (s *callbackSlot) clear() {
+	if s.ok {
+		s.h.Delete()
+		s.h, s.ok = 0, false
+	}
+}
+
 // Easy 包裹 libcurl 的 CURL* 句柄；方法直接调用 cgo。
 type Easy struct {
 	p unsafe.Pointer
+
+	writeSlot    callbackSlot
+	headerSlot   callbackSlot
+	readSlot     callbackSlot
+	progressSlot callbackSlot
+	allocs       []unsafe.Pointer
 }
 
 type Slist struct {
@@ -29,6 +66,7 @@ const (
 	CURLE_ABORTED_BY_CALLBACK  = CURLcode(C.CURLE_ABORTED_BY_CALLBACK)
 	CURLE_UNSUPPORTED_PROTOCOL = CURLcode(C.CURLE_UNSUPPORTED_PROTOCOL)
 	CURLE_URL_MALFORMAT        = CURLcode(C.CURLE_URL_MALFORMAT)
+	CURLE_UNKNOWN_OPTION       = CURLcode(C.CURLE_UNKNOWN_OPTION)
 )
 
 const (
