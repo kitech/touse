@@ -31,85 +31,40 @@ const char *curlrt_last_error(void) {
 }
 
 int curlrt_loaded(void) {
-    return __atomic_load_n(&g_lib, __ATOMIC_ACQUIRE) != NULL;
+    return g_lib != NULL;
 }
 
-int curlrt_try_load(const char *path) {
-    if (__atomic_load_n(&g_lib, __ATOMIC_ACQUIRE)) return 0;
+/* dlopen/dlsym/dlerror 由动态链接器保证 MT-Safe，这里不加锁、不用原子扩展。 */
+static int load_lib(const char *path) {
+    if (g_lib) return 0;
     dlerror();
     void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
-        if (!__atomic_load_n(&g_lib, __ATOMIC_ACQUIRE)) set_dlerr(path);
-        return __atomic_load_n(&g_lib, __ATOMIC_ACQUIRE) ? 0 : -1;
-    }
-    if (!__atomic_compare_exchange_n(&g_lib, &(void *){NULL}, h, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
-        dlclose(h);
-    } else {
-        g_last_dl_error[0] = '\0';
-    }
-    return 0;
-}
-
-int curlrt_set_lib(const char *path) {
-    if (__atomic_load_n(&g_lib, __ATOMIC_ACQUIRE)) return 0;
-    dlerror();
-    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!h) {
-        if (!__atomic_load_n(&g_lib, __ATOMIC_ACQUIRE)) set_dlerr(path);
+        set_dlerr(path);
         return -1;
     }
-    if (!__atomic_compare_exchange_n(&g_lib, &(void *){NULL}, h, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
-        dlclose(h);
-    } else {
-        g_last_dl_error[0] = '\0';
-    }
+    g_lib = h;
+    g_last_dl_error[0] = '\0';
     return 0;
 }
 
-/* 按需解析符号：slot 已缓存则直接返回；否则 dlsym 一次并缓存（dlsym 不持锁）。 */
-static void *curlrt_sym(void **slot, const char *name) {
-    void *p = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    if (p) return p;
+int curlrt_try_load(const char *path) { return load_lib(path); }
+int curlrt_set_lib(const char *path) { return load_lib(path); }
 
-    void *lib = __atomic_load_n(&g_lib, __ATOMIC_ACQUIRE);
-    if (!lib) {
-        set_err("libcurl not loaded (call curlrt.Load or set CURLRT_LIB)");
+/* 按需解析并缓存符号：命中直接返回；未命中只 dlsym 一次（不持锁）。
+   可选符号未找到时缓存 CURLRT_SYM_MISSING，避免重复 dlsym。 */
+#define CURLRT_SYM_MISSING ((void *)1)
+static void *curlrt_sym(void **slot, const char *name, int optional) {
+    void *p = *slot;
+    if (p) return p == CURLRT_SYM_MISSING ? NULL : p;
+    if (!g_lib) {
+        if (!optional) set_err("libcurl not loaded (call curlrt.Load or set CURLRT_LIB)");
         return NULL;
     }
-
     dlerror();
-    p = dlsym(lib, name);
-    if (!p) {
-        if (!__atomic_load_n(slot, __ATOMIC_ACQUIRE)) set_dlerr(name);
-        return __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    }
-
-    void *expected = NULL;
-    if (!__atomic_compare_exchange_n(slot, &expected, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
-        p = expected;
-    }
-    return p;
-}
-
-/* 可选符号：不存在不报致命错误，只返回 NULL（dlsym 不持锁）。 */
-static void *curlrt_sym_opt(void **slot, const char *name, int *looked_up) {
-    void *p = __atomic_load_n(slot, __ATOMIC_ACQUIRE);
-    if (p) return p;
-    if (__atomic_load_n(looked_up, __ATOMIC_ACQUIRE)) return NULL;
-
-    void *lib = __atomic_load_n(&g_lib, __ATOMIC_ACQUIRE);
-    if (!lib) return NULL;
-
-    dlerror();
-    p = dlsym(lib, name);
-
-    if (p) {
-        void *expected = NULL;
-        if (!__atomic_compare_exchange_n(slot, &expected, p, 0, __ATOMIC_RELEASE, __ATOMIC_ACQUIRE)) {
-            p = expected;
-        }
-    }
-    __atomic_store_n(looked_up, 1, __ATOMIC_RELEASE);
+    p = dlsym(g_lib, name);
+    if (!p && !optional) set_dlerr(name);
+    *slot = p ? p : CURLRT_SYM_MISSING;
     return p;
 }
 static void *p_curl_global_init;
@@ -173,10 +128,9 @@ static void *p_curl_url_set;
 static void *p_curl_url_strerror;
 
 static void *p_curl_easy_impersonate;
-static int p_curl_easy_impersonate_looked_up;
 
-#define SYM(slot, name) curlrt_sym((void**)&(slot), (name))
-#define OPTSYM(slot, name, looked) curlrt_sym_opt((void**)&(slot), (name), (looked))
+#define SYM(slot, name) curlrt_sym((void**)&(slot), (name), 0)
+#define OPTSYM(slot, name) curlrt_sym((void**)&(slot), (name), 1)
 
 /* ---- global ---- */
 CURLcode curlrt_global_init(long flags) {
@@ -636,13 +590,13 @@ CURLSHcode curlrt_share_setopt_ptr(void *sh, int opt, void *v) {
 
 /* ---- impersonate (optional) ---- */
 int curlrt_easy_impersonate_available(void) {
-    void *fn = OPTSYM(p_curl_easy_impersonate, "curl_easy_impersonate", &p_curl_easy_impersonate_looked_up);
+    void *fn = OPTSYM(p_curl_easy_impersonate, "curl_easy_impersonate");
     return fn != NULL;
 }
 
 CURLcode curlrt_easy_impersonate(void *h, const char *target, int default_headers) {
     typedef CURLcode (*fn_t)(void *, const char *, int);
-    fn_t fn = (fn_t)OPTSYM(p_curl_easy_impersonate, "curl_easy_impersonate", &p_curl_easy_impersonate_looked_up);
+    fn_t fn = (fn_t)OPTSYM(p_curl_easy_impersonate, "curl_easy_impersonate");
     if (!fn) {
         set_err("symbol not found: curl_easy_impersonate (libcurl-impersonate required)");
         return CURLE_FAILED_INIT;

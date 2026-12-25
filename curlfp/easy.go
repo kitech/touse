@@ -1,8 +1,8 @@
 package curlfp
 
 /*
-#include <curl/curl.h>
-#include <stdlib.h>
+#include "backend_api.h"
+
 */
 import "C"
 import "unsafe"
@@ -12,19 +12,22 @@ type VersionInfo = C.curl_version_info_data
 // ---- 全局 API ----
 
 func Global_init(flags int64) CURLcode {
-	return CURLcode(C.curl_global_init(C.long(flags)))
+	ensureBackend()
+	return CURLcode(C.rtfp_global_init(C.long(flags)))
 }
 
 func Global_cleanup() {
-	C.curl_global_cleanup()
+	C.rtfp_global_cleanup()
 }
 
 func Version() string {
-	return C.GoString(C.curl_version())
+	ensureBackend()
+	return C.GoString(C.rtfp_version())
 }
 
 func Version_info(age int) *VersionInfo {
-	return C.curl_version_info(C.CURLversion(age))
+	ensureBackend()
+	return C.rtfp_version_info(C.CURLversion(age))
 }
 
 func VersionInfoVersion(info *VersionInfo) string {
@@ -56,17 +59,20 @@ func VersionInfoFeatures(info *VersionInfo) uint {
 }
 
 func Easy_strerror(code CURLcode) string {
-	return C.GoString(C.curl_easy_strerror(C.CURLcode(code)))
+	ensureBackend()
+	return C.GoString(C.rtfp_easy_strerror(C.CURLcode(code)))
 }
 
 func Free(p unsafe.Pointer) {
-	C.curl_free(p)
+	ensureBackend()
+	C.rtfp_free(p)
 }
 
 // ---- Easy 生命周期 ----
 
 func Easy_init() *Easy {
-	p := C.curl_easy_init()
+	ensureBackend()
+	p := C.rtfp_easy_init()
 	if p == nil {
 		return nil
 	}
@@ -78,7 +84,7 @@ func (this *Easy) Cleanup() {
 		return
 	}
 	this.clearState()
-	C.curl_easy_cleanup(this.p)
+	C.rtfp_easy_cleanup(this.p)
 	this.p = nil
 }
 
@@ -87,14 +93,14 @@ func (this *Easy) Reset() {
 		return
 	}
 	this.clearState()
-	C.curl_easy_reset(this.p)
+	C.rtfp_easy_reset(this.p)
 }
 
 func (this *Easy) DupHandle() *Easy {
 	if this == nil || this.p == nil || len(this.allocs) > 0 {
 		return nil
 	}
-	p := C.curl_easy_duphandle(this.p)
+	p := C.rtfp_easy_duphandle(this.p)
 	if p == nil {
 		return nil
 	}
@@ -132,21 +138,21 @@ func (this *Easy) Perform() CURLcode {
 	if this == nil || this.p == nil {
 		return CURLE_OK
 	}
-	return CURLcode(C.curl_easy_perform(this.p))
+	return CURLcode(C.rtfp_easy_perform(this.p))
 }
 
 func (this *Easy) Pause(bitmask int) CURLcode {
 	if this == nil || this.p == nil {
 		return CURLE_OK
 	}
-	return CURLcode(C.curl_easy_pause(this.p, C.int(bitmask)))
+	return CURLcode(C.rtfp_easy_pause(this.p, C.int(bitmask)))
 }
 
 func (this *Easy) Upkeep() CURLcode {
 	if this == nil || this.p == nil {
 		return CURLE_OK
 	}
-	return CURLcode(C.curl_easy_upkeep(this.p))
+	return CURLcode(C.rtfp_easy_upkeep(this.p))
 }
 
 func (this *Easy) Send(buf []byte) (int, CURLcode) {
@@ -158,7 +164,7 @@ func (this *Easy) Send(buf []byte) (int, CURLcode) {
 		p = unsafe.Pointer(&buf[0])
 	}
 	var sent C.size_t
-	code := CURLcode(C.curl_easy_send(this.p, p, C.size_t(len(buf)), &sent))
+	code := CURLcode(C.rtfp_easy_send(this.p, p, C.size_t(len(buf)), &sent))
 	return int(sent), code
 }
 
@@ -171,7 +177,7 @@ func (this *Easy) Recv(buf []byte) (int, CURLcode) {
 		p = unsafe.Pointer(&buf[0])
 	}
 	var n C.size_t
-	code := CURLcode(C.curl_easy_recv(this.p, p, C.size_t(len(buf)), &n))
+	code := CURLcode(C.rtfp_easy_recv(this.p, p, C.size_t(len(buf)), &n))
 	return int(n), code
 }
 
@@ -181,11 +187,11 @@ func (this *Easy) Escape(str string) string {
 	}
 	cs, free := cstr(str)
 	defer free()
-	p := C.curl_easy_escape(this.p, cs, C.int(len(str)))
+	p := C.rtfp_easy_escape(this.p, cs, C.int(len(str)))
 	if p == nil {
 		return ""
 	}
-	defer C.curl_free(unsafe.Pointer(p))
+	defer C.rtfp_free(unsafe.Pointer(p))
 	return C.GoString(p)
 }
 
@@ -196,10 +202,10 @@ func (this *Easy) Unescape(str string) string {
 	cs, free := cstr(str)
 	defer free()
 	var outLen C.int
-	p := C.curl_easy_unescape(this.p, cs, C.int(len(str)), &outLen)
+	p := C.rtfp_easy_unescape(this.p, cs, C.int(len(str)), &outLen)
 	if p == nil {
 		return ""
 	}
-	defer C.curl_free(unsafe.Pointer(p))
+	defer C.rtfp_free(unsafe.Pointer(p))
 	return C.GoStringN(p, outLen)
 }

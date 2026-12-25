@@ -3,7 +3,7 @@ ifeq ($(origin CC),default)
 CC = tcc2g
 endif
 
-.PHONY: build build-fp test test-fp clean
+.PHONY: build build-fp build-rt build-rtfp test test-fp test-rt test-rtfp clean
 
 build:
 	CC=$(CC) go build -v .
@@ -19,3 +19,15 @@ test-fp:
 
 clean:
 	rm -f curlfp.test
+
+build-rt:
+	CC=$(CC) go build -v -tags curlrt .
+
+build-rtfp:
+	CC=$(CC) go build -v -tags curlrt,curlfp .
+
+test-rt:
+	CC=$(CC) go test -v -p 1 -tags curlrt ./...
+
+test-rtfp:
+	CC=$(CC) go test -v -p 1 -tags curlrt,curlfp ./...

@@ -1,4 +1,4 @@
-//go:build !curlfp
+//go:build !curlfp && !curlrt && !curlrt
 
 package curlfp
 

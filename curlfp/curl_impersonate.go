@@ -1,16 +1,7 @@
-//go:build curlfp
-
 package curlfp
 
 /*
-#include <curl/curl.h>
-#include <stdlib.h>
-
-// 上游 curl-impersonate 补丁中的当前签名：
-// CURL_EXTERN CURLcode curl_easy_impersonate(CURL *curl, const char *target,
-//                                            int default_headers);
-extern CURLcode curl_easy_impersonate(CURL *curl, const char *target,
-	int default_headers);
+#include "backend_api.h"
 */
 import "C"
 
@@ -24,5 +15,5 @@ func (this *Easy) Impersonate(target string, defaultHeaders bool) CURLcode {
 	if defaultHeaders {
 		dh = 1
 	}
-	return CURLcode(C.curl_easy_impersonate(this.p, ctarget, C.int(dh)))
+	return CURLcode(C.rtfp_easy_impersonate(this.p, ctarget, C.int(dh)))
 }

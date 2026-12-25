@@ -1,8 +1,8 @@
 package curlfp
 
 /*
-#include <curl/curl.h>
-#include <stdlib.h>
+#include "backend_api.h"
+
 */
 import "C"
 import "unsafe"
@@ -44,7 +44,8 @@ const (
 )
 
 func URL_init() *URL {
-	p := C.curl_url()
+	ensureBackend()
+	p := C.rtfp_url()
 	if p == nil {
 		return nil
 	}
@@ -55,7 +56,7 @@ func (this *URL) Cleanup() {
 	if this == nil || this.p == nil {
 		return
 	}
-	C.curl_url_cleanup((*C.struct_Curl_URL)(this.p))
+	C.rtfp_url_cleanup(this.p)
 	this.p = nil
 }
 
@@ -63,7 +64,7 @@ func (this *URL) Dup() *URL {
 	if this == nil || this.p == nil {
 		return nil
 	}
-	p := C.curl_url_dup((*C.struct_Curl_URL)(this.p))
+	p := C.rtfp_url_dup(this.p)
 	if p == nil {
 		return nil
 	}
@@ -75,12 +76,12 @@ func (this *URL) Get(what int, flags uint) (string, CURLUcode) {
 		return "", CURLUE_OK
 	}
 	var out *C.char
-	code := CURLUcode(C.curl_url_get((*C.struct_Curl_URL)(this.p), C.CURLUPart(what), &out,
+	code := CURLUcode(C.rtfp_url_get(this.p, C.int(what), &out,
 		C.uint(flags)))
 	if out == nil {
 		return "", code
 	}
-	defer C.curl_free(unsafe.Pointer(out))
+	defer C.rtfp_free(unsafe.Pointer(out))
 	return C.GoString(out), code
 }
 
@@ -90,10 +91,11 @@ func (this *URL) Set(what int, part string, flags uint) CURLUcode {
 	}
 	cpart, free := cstr(part)
 	defer free()
-	return CURLUcode(C.curl_url_set((*C.struct_Curl_URL)(this.p), C.CURLUPart(what), cpart,
+	return CURLUcode(C.rtfp_url_set(this.p, C.int(what), cpart,
 		C.uint(flags)))
 }
 
 func URL_strerror(code CURLUcode) string {
-	return C.GoString(C.curl_url_strerror(C.CURLUcode(code)))
+	ensureBackend()
+	return C.GoString(C.rtfp_url_strerror(C.CURLUcode(code)))
 }

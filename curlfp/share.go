@@ -1,8 +1,8 @@
 package curlfp
 
 /*
-#include <curl/curl.h>
-#include <stdlib.h>
+#include "backend_api.h"
+
 */
 import "C"
 import "unsafe"
@@ -32,7 +32,8 @@ const (
 )
 
 func Share_init() *Share {
-	p := C.curl_share_init()
+	ensureBackend()
+	p := C.rtfp_share_init()
 	if p == nil {
 		return nil
 	}
@@ -43,11 +44,12 @@ func (this *Share) Cleanup() CURLSHcode {
 	if this == nil || this.p == nil {
 		return CURLSHE_OK
 	}
-	code := CURLSHcode(C.curl_share_cleanup(this.p))
+	code := CURLSHcode(C.rtfp_share_cleanup(this.p))
 	this.p = nil
 	return code
 }
 
 func Share_strerror(code CURLSHcode) string {
-	return C.GoString(C.curl_share_strerror(C.CURLSHcode(code)))
+	ensureBackend()
+	return C.GoString(C.rtfp_share_strerror(C.CURLSHcode(code)))
 }
