@@ -137,8 +137,12 @@ func (this *Easy) Setopt(option int, value any) CURLcode {
 	case uint64:
 		return this.setoptInt(option, int64(v))
 	case string:
-		cs, free := cstr(v)
-		defer free()
+		cs := C.CString(v)
+		if option == CURLOPT_POSTFIELDS || option == CURLOPT_ERRORBUFFER {
+			this.allocs = append(this.allocs, unsafe.Pointer(cs))
+		} else {
+			defer C.free(unsafe.Pointer(cs))
+		}
 		return CURLcode(C.go_easy_setopt_string(this.p, C.int(option), cs))
 	case []byte:
 		buf := C.CBytes(v)

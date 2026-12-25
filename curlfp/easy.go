@@ -91,14 +91,39 @@ func (this *Easy) Reset() {
 }
 
 func (this *Easy) DupHandle() *Easy {
-	if this == nil || this.p == nil {
+	if this == nil || this.p == nil || len(this.allocs) > 0 {
 		return nil
 	}
 	p := C.curl_easy_duphandle(this.p)
 	if p == nil {
 		return nil
 	}
-	return &Easy{p: p}
+	dup := &Easy{p: p}
+	if this.writeSlot.ok {
+		if dup.setWriteCallback(this.writeSlot.h.Value().(WriteCallback)) != CURLE_OK {
+			dup.Cleanup()
+			return nil
+		}
+	}
+	if this.headerSlot.ok {
+		if dup.setHeaderCallback(this.headerSlot.h.Value().(HeaderCallback)) != CURLE_OK {
+			dup.Cleanup()
+			return nil
+		}
+	}
+	if this.readSlot.ok {
+		if dup.setReadCallback(this.readSlot.h.Value().(ReadCallback)) != CURLE_OK {
+			dup.Cleanup()
+			return nil
+		}
+	}
+	if this.progressSlot.ok {
+		if dup.setProgressCallback(this.progressSlot.h.Value().(ProgressCallback)) != CURLE_OK {
+			dup.Cleanup()
+			return nil
+		}
+	}
+	return dup
 }
 
 // ---- Easy 操作 ----

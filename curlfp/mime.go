@@ -46,30 +46,45 @@ func (this *Mime) AddPart() *MimePart {
 }
 
 func (this *MimePart) Name(name string) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	cs, free := cstr(name)
 	defer free()
 	return CURLcode(C.curl_mime_name((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Filename(filename string) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	cs, free := cstr(filename)
 	defer free()
 	return CURLcode(C.curl_mime_filename((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Type(mimetype string) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	cs, free := cstr(mimetype)
 	defer free()
 	return CURLcode(C.curl_mime_type((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Encoder(encoding string) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	cs, free := cstr(encoding)
 	defer free()
 	return CURLcode(C.curl_mime_encoder((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Data(data []byte) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	var p *C.char
 	if len(data) > 0 {
 		p = (*C.char)(unsafe.Pointer(&data[0]))
@@ -78,12 +93,18 @@ func (this *MimePart) Data(data []byte) CURLcode {
 }
 
 func (this *MimePart) Filedata(filename string) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	cs, free := cstr(filename)
 	defer free()
 	return CURLcode(C.curl_mime_filedata((*C.struct_curl_mimepart)(this.p), cs))
 }
 
 func (this *MimePart) Headers(headers *Slist) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	var p *C.struct_curl_slist
 	if headers != nil {
 		p = (*C.struct_curl_slist)(headers.p)
@@ -92,6 +113,9 @@ func (this *MimePart) Headers(headers *Slist) CURLcode {
 }
 
 func (this *MimePart) Subparts(subparts *Mime) CURLcode {
+	if this == nil || this.p == nil {
+		return CURLE_OK
+	}
 	if subparts == nil {
 		return CURLcode(C.curl_mime_subparts((*C.struct_curl_mimepart)(this.p), nil))
 	}
