@@ -1,0 +1,29 @@
+{
+  "langrev": "1",
+  "dependency-search-paths": [ "lib" ],
+  "dependencies": [ "curl" ],
+  "sources": [ "src/" ],
+  "test-sources": [ "test/" ],
+  "output": "build",
+  "linked-libraries": [ "curl", "ssl", "crypto" ],
+  "targets": {
+    "locsend": {
+      "type": "static-lib"
+    },
+    "locsend_test": {
+      "type": "test"
+    },
+    "locsend_recv": {
+      "type": "executable",
+      "sources": [ "src/", "examples/recv.c3" ]
+    },
+    "locsend_send": {
+      "type": "executable",
+      "sources": [ "src/", "examples/send.c3" ]
+    },
+    "locsend_discover": {
+      "type": "executable",
+      "sources": [ "src/", "examples/discover.c3" ]
+    }
+  }
+}
