@@ -15,6 +15,13 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+#if defined(__unix__) || defined(__APPLE__) || defined(__ANDROID__)
+#include <paths.h>
+#endif
+
+#define N_SOCKET_DIR_MAX 512
+#define N_SOCKET_PATH_MAX 1024
+#define N_SOCKET_LOCK_MAX (N_SOCKET_PATH_MAX + 8)
 
 #define N_PIPE_LISTEN_BACKLOG 16
 // The most clients one accept takes from the socket before it looks at
@@ -56,7 +63,7 @@ struct ntipc_listener
 	int listen_fd;
 	// Held for as long as this listens on its name: see ntipc_listen.
 	int lock_fd;
-	char path[108];
+	char path[N_SOCKET_PATH_MAX];
 	// When the lock file's times were last brought up to date.
 	int64_t lock_refreshed;
 	struct ntipc_pending* handshaking;
@@ -161,9 +168,225 @@ static bool wait_ready(int fd, short events, int64_t deadline)
 	}
 }
 
-static void user_directory(char out[64])
+static bool usable_base_directory(const char* path)
 {
-	snprintf(out, 64, "/tmp/native-ipc-%lu", (unsigned long)geteuid());
+	if (path == NULL || path[0] != '/')
+	{
+		return false;
+	}
+	struct stat info;
+	if (stat(path, &info) != 0 || !S_ISDIR(info.st_mode))
+	{
+		return false;
+	}
+	return access(path, W_OK | X_OK) == 0;
+}
+
+static bool make_user_directory(const char* base, char out[N_SOCKET_DIR_MAX])
+{
+	if (!usable_base_directory(base))
+	{
+		return false;
+	}
+	size_t len = strlen(base);
+	while (len > 1 && base[len - 1] == '/')
+	{
+		len--;
+	}
+	int written = snprintf(out, N_SOCKET_DIR_MAX, "%.*s/native-ipc-%lu",
+	                       (int)len, base, (unsigned long)geteuid());
+	return written > 0 && written < N_SOCKET_DIR_MAX;
+}
+
+static bool try_env_directory(const char* variable, char out[N_SOCKET_DIR_MAX])
+{
+	const char* value = getenv(variable);
+	return value != NULL && value[0] != '\0' && make_user_directory(value, out);
+}
+
+#if defined(__ANDROID__)
+static bool read_self_package(char out[N_SOCKET_DIR_MAX])
+{
+	int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+	if (fd < 0)
+	{
+		return false;
+	}
+	char buffer[N_SOCKET_DIR_MAX];
+	ssize_t got = read(fd, buffer, sizeof(buffer) - 1);
+	close(fd);
+	if (got <= 0)
+	{
+		return false;
+	}
+	buffer[got] = '\0';
+	size_t len = 0;
+	while (len < (size_t)got && buffer[len] != '\0' && buffer[len] != ':')
+	{
+		char c = buffer[len];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_'))
+		{
+			return false;
+		}
+		len++;
+	}
+	if (len == 0)
+	{
+		return false;
+	}
+	memcpy(out, buffer, len);
+	out[len] = '\0';
+	return true;
+}
+
+static bool is_termux_environment(void)
+{
+	const char* prefix = getenv("TERMUX__PREFIX");
+	if (prefix == NULL)
+	{
+		prefix = getenv("PREFIX");
+	}
+	if ((prefix != NULL && prefix[0] == '/') || getenv("TERMUX_VERSION") != NULL)
+	{
+		return true;
+	}
+	char exe[N_SOCKET_DIR_MAX];
+	ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+	if (len > 0)
+	{
+		exe[len] = '\0';
+		if (strstr(exe, "/com.termux/") != NULL)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool android_apk_directory(char out[N_SOCKET_DIR_MAX])
+{
+	char package[N_SOCKET_DIR_MAX];
+	if (!read_self_package(package))
+	{
+		return false;
+	}
+	unsigned long user_id = (unsigned long)(geteuid() / 100000);
+	const char* suffixes[] = {"cache", "files"};
+	for (size_t i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); i++)
+	{
+		char base[N_SOCKET_DIR_MAX];
+		int written = snprintf(base, sizeof(base), "/data/user/%lu/%s/%s", user_id, package, suffixes[i]);
+		if (written > 0 && written < (int)sizeof(base) && make_user_directory(base, out))
+		{
+			return true;
+		}
+	}
+	char base[N_SOCKET_DIR_MAX];
+	int written = snprintf(base, sizeof(base), "/data/data/%s/cache", package);
+	return written > 0 && written < (int)sizeof(base) && make_user_directory(base, out);
+}
+#endif
+
+static bool select_user_directory(char out[N_SOCKET_DIR_MAX])
+{
+	const char* override = getenv("NTIPC_RUNTIME_DIR");
+	if (override != NULL && override[0] != '\0')
+	{
+		return make_user_directory(override, out);
+	}
+#if defined(__ANDROID__)
+	if (is_termux_environment())
+	{
+		if (try_env_directory("TMPDIR", out))
+		{
+			return true;
+		}
+		const char* prefix = getenv("TERMUX__PREFIX");
+		if (prefix == NULL)
+		{
+			prefix = getenv("PREFIX");
+		}
+		if (prefix != NULL && prefix[0] == '/')
+		{
+			char termux_tmp[N_SOCKET_DIR_MAX];
+			int written = snprintf(termux_tmp, sizeof(termux_tmp), "%s/tmp", prefix);
+			if (written > 0 && written < (int)sizeof(termux_tmp) && make_user_directory(termux_tmp, out))
+			{
+				return true;
+			}
+		}
+		return false;
+	}
+	// APK: auto own /data/user/<userId>/<pkg>/{cache,files}; cross-app fallback: Binder / AIDL / ContentProvider (fd/socketpair, no TCP).
+	return android_apk_directory(out);
+#else
+#if defined(__APPLE__)
+	char darwin_temp[N_SOCKET_DIR_MAX];
+	size_t need = confstr(_CS_DARWIN_USER_TEMP_DIR, NULL, 0);
+	if (need > 0 && need <= sizeof(darwin_temp) &&
+	    confstr(_CS_DARWIN_USER_TEMP_DIR, darwin_temp, need) == need &&
+	    make_user_directory(darwin_temp, out))
+	{
+		return true;
+	}
+	if (try_env_directory("TMPDIR", out))
+	{
+		return true;
+	}
+	const char* home = getenv("HOME");
+	if (home != NULL && home[0] == '/')
+	{
+		char cache_dir[N_SOCKET_DIR_MAX];
+		int written = snprintf(cache_dir, sizeof(cache_dir), "%s/Library/Caches", home);
+		if (written > 0 && written < (int)sizeof(cache_dir) && make_user_directory(cache_dir, out))
+		{
+			return true;
+		}
+	}
+#else
+	if (try_env_directory("XDG_RUNTIME_DIR", out))
+	{
+		return true;
+	}
+	if (try_env_directory("TMPDIR", out))
+	{
+		return true;
+	}
+	if (try_env_directory("TMP", out))
+	{
+		return true;
+	}
+	if (try_env_directory("XDG_CACHE_HOME", out))
+	{
+		return true;
+	}
+	const char* home = getenv("HOME");
+	if (home != NULL && home[0] == '/')
+	{
+		char cache_dir[N_SOCKET_DIR_MAX];
+		int written = snprintf(cache_dir, sizeof(cache_dir), "%s/.cache", home);
+		if (written > 0 && written < (int)sizeof(cache_dir) && make_user_directory(cache_dir, out))
+		{
+			return true;
+		}
+	}
+#endif
+#if defined(_PATH_TMP)
+	if (make_user_directory(_PATH_TMP, out))
+	{
+		return true;
+	}
+#endif
+	return false;
+#endif
+}
+
+static void user_directory(char out[N_SOCKET_DIR_MAX])
+{
+	if (!select_user_directory(out))
+	{
+		out[0] = '\0';
+	}
 }
 
 // Whether `directory` is there and this user's own: 1 if so; 0 if nothing
@@ -233,19 +456,28 @@ static void sanitize_pipe_name(const char* name, char out[64])
 	snprintf(out, 64, "%.*s_%s", (int)take, sanitized, hex);
 }
 
-static void make_pipe_name(const char* directory, const char* name, char out[128])
+static void make_pipe_name(const char* directory, const char* name, char out[N_SOCKET_PATH_MAX])
 {
 	char sane[64];
 	sanitize_pipe_name(name, sane);
-	snprintf(out, 128, "%s/%s", directory, sane);
+	int written = snprintf(out, N_SOCKET_PATH_MAX, "%s/%s", directory, sane);
+	if (written < 0 || written >= N_SOCKET_PATH_MAX)
+	{
+		out[0] = '\0';
+	}
 }
 
 // An exclusive lock on `path`.lock, taken without waiting: the descriptor
 // holding it, or -1 when another listener has it.
 static int lock_name(const char* path)
 {
-	char lock_path[120];
-	snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
+	char lock_path[N_SOCKET_LOCK_MAX];
+	int written = snprintf(lock_path, sizeof(lock_path), "%s.lock", path);
+	if (written < 0 || written >= (int)sizeof(lock_path))
+	{
+		n_set_last_error(NTIPC_ERROR_FAILED);
+		return -1;
+	}
 	for (int attempt = 0; attempt < 8; attempt++)
 	{
 		int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK, 0600);
@@ -481,11 +713,16 @@ static void erase_pending(struct ntipc_listener* listener, size_t index)
 void* n_connect(const char* name, int timeoutMs, const volatile bool* cancel)
 {
 	n_set_last_error(NTIPC_ERROR_FAILED);
-	char directory[64];
+	char directory[N_SOCKET_DIR_MAX];
 	user_directory(directory);
-	char pipe_name[128];
+	if (directory[0] == '\0')
+	{
+		return NULL;
+	}
+	char pipe_name[N_SOCKET_PATH_MAX];
 	make_pipe_name(directory, name, pipe_name);
-	if (strlen(pipe_name) >= sizeof(((struct sockaddr_un*)0)->sun_path))
+	if (pipe_name[0] == '\0' ||
+	    strlen(pipe_name) >= sizeof(((struct sockaddr_un*)0)->sun_path))
 	{
 		return NULL;
 	}
@@ -646,15 +883,20 @@ void* n_connect(const char* name, int timeoutMs, const volatile bool* cancel)
 void* ntipc_listen(const char* name)
 {
 	n_set_last_error(NTIPC_ERROR_FAILED);
-	char directory[64];
+	char directory[N_SOCKET_DIR_MAX];
 	user_directory(directory);
+	if (directory[0] == '\0')
+	{
+		return NULL;
+	}
 	if (check_user_directory(directory, true) < 0)
 	{
 		return NULL;
 	}
-	char pipe_name[128];
+	char pipe_name[N_SOCKET_PATH_MAX];
 	make_pipe_name(directory, name, pipe_name);
-	if (strlen(pipe_name) + 5 >= sizeof(((struct sockaddr_un*)0)->sun_path))
+	if (pipe_name[0] == '\0' ||
+	    strlen(pipe_name) + 5 >= sizeof(((struct sockaddr_un*)0)->sun_path))
 	{
 		return NULL;
 	}
@@ -802,9 +1044,12 @@ void ntipc_close(void* handle)
 		}
 		if (listener->lock_fd >= 0)
 		{
-			char lock_path[120];
-			snprintf(lock_path, sizeof(lock_path), "%s.lock", listener->path);
-			unlink(lock_path);
+			char lock_path[N_SOCKET_LOCK_MAX];
+			int written = snprintf(lock_path, sizeof(lock_path), "%s.lock", listener->path);
+			if (written > 0 && written < (int)sizeof(lock_path))
+			{
+				unlink(lock_path);
+			}
 			close(listener->lock_fd);
 		}
 		listener->kind = 0;

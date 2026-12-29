@@ -18,6 +18,18 @@
 - hello：16 字节，`"NIPC" + u16 version + u16 flags + u64 id`，client 发后 listener 回显 id。
 - frame payload 最大 8 MiB。
 
+## 运行目录（Unix）
+
+目录不再写死，运行时自动选择，并在其下创建 `native-ipc-<uid>`：
+
+- 通用覆盖：`NTIPC_RUNTIME_DIR`（可选）。
+- Android APK：运行时从 `/proc/self/cmdline` 取包名、按 `geteuid()` 取 userId，自动使用自身 `/data/user/<userId>/<package>/cache`（回退 `files`、`/data/data/<package>/cache`），适用于同一 APK/UID 内多进程。
+- Android Termux：运行时识别 Termux，自动使用 `$TMPDIR`（默认 `/data/data/com.termux/files/usr/tmp`），回退 `$PREFIX/tmp`。
+- Linux/Unix：`$XDG_RUNTIME_DIR` → `$TMPDIR` → `$TMP` → `$XDG_CACHE_HOME` → `$HOME/.cache` → `_PATH_TMP`。
+- macOS：`confstr(_CS_DARWIN_USER_TEMP_DIR)` → `$TMPDIR` → `$HOME/Library/Caches` → `_PATH_TMP`。
+
+跨 App（APK↔Termux、APK↔APK）：Binder / AIDL / ContentProvider 可传 fd/socketpair，不走 TCP。Linux/Android `sun_path` 上限 108 字节，macOS 104 字节，超长会失败。
+
 ## 构建（Linux/macOS）
 
 ```sh

@@ -44,3 +44,5 @@ v test .
 - 帧格式是 4 字节小端长度 + payload，最大 8 MiB（见 `PROTOCOL.md`）。
 - 若手动放了 `src/*.o`，V 会优先链接它；正常构建时 V 会把同名 `.c` 编译到对象缓存，不会在 `src/` 生成 `.o`。
 - 不指定 `v -cc gcc`，按 V 默认编译器；Windows/macOS 未在本机实测。
+- 运行目录全自动选择（可选 `NTIPC_RUNTIME_DIR` 覆盖）：Android APK 自动使用自身 `/data/user/<userId>/<package>/` 私有目录，Termux 自动使用 `$TMPDIR`；Linux/macOS 见 `README.md`。
+- 跨 App（APK↔Termux、APK↔APK）：Binder / AIDL / ContentProvider（可传 fd/socketpair，不走 TCP）。
