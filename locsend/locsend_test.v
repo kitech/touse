@@ -246,6 +246,61 @@ fn test_http_error_path() {
 	assert false
 }
 
+fn test_loopback_send_text_and_probe_protocol() {
+	mut dir := os.join_path(os.temp_dir(), 'locsendv_text_${os.getpid()}')
+	mkdir_p(dir)
+	save := os.join_path(dir, 'downloads')
+	mkdir_p(save)
+	cert := os.join_path(dir, 'cert.pem')
+	key := os.join_path(dir, 'key.pem')
+
+	port := 54800 + (os.getpid() % 300)
+	mut s := new_server(ServerConfig{
+		alias_name: 'v-text-recv'
+		device_model: 'V'
+		save_dir: save
+		port: port
+		https: true
+		auto_accept: true
+		cert_file: cert
+		key_file: key
+	})
+	assert s.is_valid()
+	s.prepare() or {
+		eprintln('text prepare failed: ${err}')
+		s.free()
+		return
+	}
+	s.listen() or {
+		eprintln('text listen failed: ${err}')
+		s.free()
+		return
+	}
+
+	// probe(info) + prepare-upload + upload = 3 HTTP connections.
+	srv_copy := s
+	th := spawn srv_copy.accept_n(3)
+	assert probe_protocol('127.0.0.1', port) == 'https'
+
+	mut c := new_client('https', '127.0.0.1', port)
+	c.send_text('hello 文本', '') or {
+		eprintln('send_text failed: ${err}')
+		s.close()
+		s.free()
+		assert false
+		return
+	}
+	th.wait()
+	s.close()
+	s.free()
+
+	got := read_file_bytes(os.join_path(save, 'message.txt')) or {
+		assert false
+		return
+	}
+	assert got.bytestr() == 'hello 文本'
+}
+
 fn test_loopback_send_recv() {
 	mut dir := os.join_path(os.temp_dir(), 'locsendv_loopback_${os.getpid()}')
 	mkdir_p(dir)

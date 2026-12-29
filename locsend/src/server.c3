@@ -218,6 +218,11 @@ fn char[] Server.handle_prepare_upload(&self, HttpRequest* req)
 		return build_http_response_text(429, "application/json", make_error_body("too many files", LOCSEND_ALLOC), LOCSEND_ALLOC);
 	}
 
+	if ((usz)self.rt.sessions.len() >= self.rt.config.max_sessions)
+	{
+		return build_http_response_text(429, "application/json", make_error_body("too many sessions", LOCSEND_ALLOC), LOCSEND_ALLOC);
+	}
+
 	Session s;
 	s.session_id = random_hex(16, LOCSEND_ALLOC);
 	s.created_ms = now_ms();

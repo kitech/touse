@@ -356,6 +356,78 @@ fn int locsend_send_file(ZString host, int port, ZString file_path, ZString alia
 	return 0;
 }
 
+fn int locsend_client_send_text(ZString base_url, ZString alias_name, ZString fingerprint,
+	ZString text, ZString pin) @export("locsend_client_send_text")
+{
+	if (base_url == null || text == null) { capi_set_error("null argument"); return -1; }
+	DeviceInfo self;
+	String a = alias_name == null ? "" : ((ZString)alias_name).str_view();
+	self.alias_name = a.len > 0 ? a : "v-send";
+	self.version = PROTOCOL_VERSION;
+	self.device_type = DeviceType.DESKTOP;
+	String fp = fingerprint == null ? "" : ((ZString)fingerprint).str_view();
+	self.fingerprint = fp.len > 0 ? fp : "v-send-ephemeral";
+	self.port = DEFAULT_PORT;
+	self.protocol = PROTOCOL_HTTPS;
+	String pin_s = pin == null ? "" : ((ZString)pin).str_view();
+	bool has_pin = pin_s.len > 0;
+	long? st = client_send_text(((ZString)base_url).str_view(), &self,
+		((ZString)text).str_view(), pin_s, has_pin);
+	if (catch st) { capi_set_error("send_text failed"); return -2; }
+	if (st < 200 || st >= 300) { capi_set_error("send_text failed"); return (int)st; }
+	capi_clear_error();
+	return 0;
+}
+
+fn ZString locsend_client_probe_protocol(ZString host, int port) @export("locsend_client_probe_protocol")
+{
+	if (host == null) { capi_set_error("null host"); return capi_dup_z(""); }
+	String? proto = client_probe_protocol(((ZString)host).str_view(), port, LOCSEND_ALLOC);
+	if (catch proto) { capi_set_error("probe failed"); return capi_dup_z(""); }
+	capi_clear_error();
+	return capi_dup_z(proto);
+}
+
+fn ZString locsend_client_prepare_download_json(ZString base_url, ZString session_id) @export("locsend_client_prepare_download_json")
+{
+	if (base_url == null) { capi_set_error("null base_url"); return capi_dup_z(""); }
+	String sid = session_id == null ? "" : ((ZString)session_id).str_view();
+	String? body = client_prepare_download(((ZString)base_url).str_view(), sid);
+	if (catch body) { capi_set_error("prepare_download failed"); return capi_dup_z(""); }
+	capi_clear_error();
+	return capi_dup_z(body);
+}
+
+fn char* locsend_client_download_file(ZString base_url, ZString session_id, ZString file_id, usz* out_len) @export("locsend_client_download_file")
+{
+	if (out_len != null) *out_len = 0;
+	if (base_url == null || session_id == null || file_id == null)
+	{
+		capi_set_error("null argument");
+		return null;
+	}
+	char[]? data = client_download_file(((ZString)base_url).str_view(),
+		((ZString)session_id).str_view(), ((ZString)file_id).str_view());
+	if (catch data)
+	{
+		capi_set_error("download failed");
+		return null;
+	}
+	char* out = (char*)libc::malloc(data.len + 1);
+	if (out == null)
+	{
+		libc::free(data.ptr);
+		capi_set_error("out of memory");
+		return null;
+	}
+	if (data.len > 0) mem::copy(out, data.ptr, (sz)data.len);
+	out[data.len] = 0;
+	if (out_len != null) *out_len = data.len;
+	libc::free(data.ptr);
+	capi_clear_error();
+	return out;
+}
+
 // ---- server ----
 
 fn void* locsend_server_new(ZString alias_name, ZString device_model, ZString save_dir, int port,

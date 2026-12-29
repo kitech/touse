@@ -16,12 +16,14 @@
   - `POST /api/localsend/v2/upload?sessionId=...&fileId=...&token=...`
   - `POST /api/localsend/v2/cancel?sessionId=...`
 - 客户端（使用 C3 官方 vendored `curl.c3l` 绑定）：`info`、`register`、`send_prepare`、`send_upload`、`cancel`、`send_files`
+- 客户端补充：文本消息（`preview`）发送、HTTP/HTTPS 协议自动探测、反向下载调用（`prepare-download`/`download`）
+- 服务端 `max_sessions` 限制生效
 - 会话/token 校验、文件名安全处理、`.part` 临时文件 + SHA-256 校验 + 原子改名、基础大小/超时限制
 - JSON 使用 C3 标准库 `std::encoding::json`（没有自写 JSON 解析器）
 
 ## 未实现（TODO）
 
-- 反向下载接口：`POST/GET /api/localsend/v2/prepare-download`、`GET /api/localsend/v2/download` 以及浏览器接收页面。代码中仅留 TODO 标记。
+- 反向下载服务端接口：`POST/GET /api/localsend/v2/prepare-download`、`GET /api/localsend/v2/download` 以及浏览器接收页面（客户端调用已有）。服务端仅留 TODO 标记。
 
 ## 构建
 

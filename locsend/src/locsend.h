@@ -35,6 +35,10 @@ const char* locsend_client_prepare_upload_json(const char* base_url, const char*
 int locsend_client_upload_file(const char* base_url, const char* session_id, const char* file_id, const char* token, const char* file_path);
 int locsend_client_cancel(const char* base_url, const char* session_id);
 int locsend_send_file(const char* host, int port, const char* file_path, const char* alias_name, const char* pin, bool https);
+int locsend_client_send_text(const char* base_url, const char* alias_name, const char* fingerprint, const char* text, const char* pin);
+const char* locsend_client_probe_protocol(const char* host, int port);
+const char* locsend_client_prepare_download_json(const char* base_url, const char* session_id);
+char* locsend_client_download_file(const char* base_url, const char* session_id, const char* file_id, size_t* out_len);
 void* locsend_server_new(const char* alias_name, const char* device_model, const char* save_dir, int port, bool https, bool auto_accept, const char* pin, const char* cert_file, const char* key_file);
 int locsend_server_prepare(void* handle);
 int locsend_server_listen(void* handle);

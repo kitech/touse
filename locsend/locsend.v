@@ -51,6 +51,10 @@ fn C.locsend_client_prepare_upload_json(base_url &char, alias_name &char, finger
 fn C.locsend_client_upload_file(base_url &char, session_id &char, file_id &char, token &char, file_path &char) int
 fn C.locsend_client_cancel(base_url &char, session_id &char) int
 fn C.locsend_send_file(host &char, port int, file_path &char, alias_name &char, pin &char, https bool) int
+fn C.locsend_client_send_text(base_url &char, alias_name &char, fingerprint &char, text &char, pin &char) int
+fn C.locsend_client_probe_protocol(host &char, port int) &char
+fn C.locsend_client_prepare_download_json(base_url &char, session_id &char) &char
+fn C.locsend_client_download_file(base_url &char, session_id &char, file_id &char, out_len &usize) &char
 
 fn C.locsend_server_new(alias_name &char, device_model &char, save_dir &char, port int, https bool, auto_accept bool, pin &char, cert_file &char, key_file &char) voidptr
 fn C.locsend_server_prepare(handle voidptr) int
@@ -406,6 +410,40 @@ pub fn (c Client) cancel(session_id string) ! {
 	if rc != 0 {
 		return capi_error('cancel failed')
 	}
+}
+
+pub fn (c Client) send_text(text string, pin string) ! {
+	rc := C.locsend_client_send_text(c.base_url.str, 'v-send'.str, 'v-send-ephemeral'.str,
+		text.str, pin.str)
+	if rc != 0 {
+		return capi_error('send_text failed')
+	}
+}
+
+pub fn (c Client) prepare_download(session_id string) !string {
+	out := take_cstr(C.locsend_client_prepare_download_json(c.base_url.str, session_id.str))
+	if out.len == 0 {
+		return capi_error('prepare_download failed')
+	}
+	return out
+}
+
+pub fn (c Client) download_file(session_id string, file_id string) ![]u8 {
+	mut out_len := usize(0)
+	p := C.locsend_client_download_file(c.base_url.str, session_id.str, file_id.str, &out_len)
+	if p == unsafe { nil } {
+		if out_len == 0 {
+			return []u8{}
+		}
+		return capi_error('download_file failed')
+	}
+	res := bytes_from_cptr(p, out_len)
+	C.locsend_string_free(voidptr(p))
+	return res
+}
+
+pub fn probe_protocol(host string, port int) string {
+	return take_cstr(C.locsend_client_probe_protocol(host.str, port))
 }
 
 pub struct SendOptions {

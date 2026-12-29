@@ -262,3 +262,85 @@ fn void? client_send_file(String base_url, DeviceInfo* self, String file_path,
 	}
 	io::printfn("[locsend] sent %s (%d bytes)", name, (int)data.len);
 }
+
+fn long? client_send_text(String base_url, DeviceInfo* self, String text,
+	String pin_code = "", bool has_pin = false)
+{
+	FileMeta[1] metas;
+	metas[0] = {
+		.id = "file-0".copy(LOCSEND_ALLOC),
+		.file_name = "message.txt".copy(LOCSEND_ALLOC),
+		.size = (ulong)text.len,
+		.file_type = "text/plain".copy(LOCSEND_ALLOC),
+		.sha256 = sha256_hex_bytes((char[])text, LOCSEND_ALLOC),
+		.has_sha256 = true,
+		.preview = text.copy(LOCSEND_ALLOC),
+		.has_preview = true,
+	};
+
+	PrepareResult pr = client_prepare_upload(base_url, self, metas[..], pin_code, has_pin)!;
+	defer pr.free();
+	if (pr.status == 204) return 204;
+	if (pr.status != 200) return pr.status;
+	String token = pr.file_tokens.get("file-0") ?? "";
+	if (token.len == 0) return PROTO_ERROR~;
+	return client_upload(base_url, pr.session_id, "file-0", token, (char[])text)!;
+}
+
+fn String? client_probe_protocol(String host, int port, Allocator allocator = LOCSEND_ALLOC)
+{
+	String https_base = make_base_url(PROTOCOL_HTTPS, host, port, allocator);
+	defer libc::free(https_base.ptr);
+	if (try info = client_info(https_base, allocator))
+	{
+		return PROTOCOL_HTTPS.copy(allocator);
+	}
+	String http_base = make_base_url(PROTOCOL_HTTP, host, port, allocator);
+	defer libc::free(http_base.ptr);
+	if (try info = client_info(http_base, allocator))
+	{
+		return PROTOCOL_HTTP.copy(allocator);
+	}
+	return PROTO_ERROR~;
+}
+
+fn String? client_prepare_download(String base_url, String session_id = "")
+{
+	String url;
+	if (session_id.len > 0)
+	{
+		String q = encode_query_value(session_id, LOCSEND_ALLOC);
+		defer libc::free(q.ptr);
+		url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/prepare-download?sessionId=%s", base_url, q);
+	}
+	else
+	{
+		url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/prepare-download", base_url);
+	}
+	defer libc::free(url.ptr);
+	HttpResult r = http_request("POST", url, "", {}, "", false, 10000)!;
+	defer r.free();
+	if (r.status < 200 || r.status >= 300) return PROTO_ERROR~;
+	return r.body_text.copy(LOCSEND_ALLOC);
+}
+
+fn char[]? client_download_file(String base_url, String session_id, String file_id)
+{
+	String sid = encode_query_value(session_id, LOCSEND_ALLOC);
+	defer libc::free(sid.ptr);
+	String fid = encode_query_value(file_id, LOCSEND_ALLOC);
+	defer libc::free(fid.ptr);
+	String url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/download?sessionId=%s&fileId=%s",
+		base_url, sid, fid);
+	defer libc::free(url.ptr);
+	HttpResult r = http_request("GET", url, "", {}, "", false, 300000)!;
+	if (r.status < 200 || r.status >= 300)
+	{
+		r.free();
+		return PROTO_ERROR~;
+	}
+	char[] out = r.body;
+	r.body = {};
+	r.body_text = "";
+	return out;
+}
