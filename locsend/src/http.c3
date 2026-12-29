@@ -1,4 +1,5 @@
 module locsend;
+import libc;
 
 import std::collections::map;
 import std::core::mem;
@@ -30,6 +31,22 @@ fn String? HttpRequest.query_value(&self, String name)
 	return self.query.get(name);
 }
 
+fn void parse_query_pair(String part, HashMap{String, String}* out)
+{
+	if (part.len == 0) return;
+	String key = part;
+	String val = "";
+	if (try eq_idx = part.index_of_char('='))
+	{
+		usz eq = (usz)eq_idx;
+		key = part[:eq];
+		val = part[eq + 1..];
+	}
+	key = decode_query_value(key, LOCSEND_ALLOC) ?? key.copy(LOCSEND_ALLOC);
+	val = decode_query_value(val, LOCSEND_ALLOC) ?? val.copy(LOCSEND_ALLOC);
+	out.set(key, val);
+}
+
 fn void parse_query(String target, HashMap{String, String}* out)
 {
 	usz qpos;
@@ -37,31 +54,18 @@ fn void parse_query(String target, HashMap{String, String}* out)
 	String qs = target[(qpos + 1)..];
 	if (qs.len == 0) return;
 	usz start = 0;
-	for (usz i = 0; i <= qs.len; i++)
+	for (usz i = 0; i < qs.len; i++)
 	{
-		if (i == qs.len || qs[i] == '&')
+		if (qs[i] == '&')
 		{
-			if (i > start)
-			{
-				String part = qs[start:i];
-				String key = part;
-				String val = "";
-				if (try eq_idx = part.index_of_char('='))
-				{
-					usz eq = (usz)eq_idx;
-					key = part[:eq];
-					val = part[eq + 1..];
-				}
-				key = decode_query_value(key, mem) ?? key.copy(mem);
-				val = decode_query_value(val, mem) ?? val.copy(mem);
-				out.set(key, val);
-			}
+			parse_query_pair(qs[start:i - start], out);
 			start = i + 1;
 		}
 	}
+	parse_query_pair(qs[start..], out);
 }
 
-fn HttpRequest? parse_http_request(char[] data, Allocator allocator = mem)
+fn HttpRequest? parse_http_request(char[] data, Allocator allocator = LOCSEND_ALLOC)
 {
 	String s = (String)data;
 	usz hdr_end;
@@ -70,8 +74,8 @@ fn HttpRequest? parse_http_request(char[] data, Allocator allocator = mem)
 	String body = s[hdr_end + 4..];
 
 	HttpRequest req;
-	req.headers.init(mem);
-	req.query.init(mem);
+	req.headers.init(LOCSEND_ALLOC);
+	req.query.init(LOCSEND_ALLOC);
 	req.body = body;
 	req.body_text = body;
 
@@ -86,7 +90,7 @@ fn HttpRequest? parse_http_request(char[] data, Allocator allocator = mem)
 	usz sp2 = sp1 + 1 + sp2rel;
 
 	req.method = line[:sp1].copy(allocator);
-	req.raw_target = line[sp1 + 1:sp2].copy(allocator);
+	req.raw_target = line[sp1 + 1:sp2rel].copy(allocator);
 	String target = req.raw_target;
 	if (try qidx = target.index_of_char('?'))
 	{
@@ -147,7 +151,7 @@ fn String status_reason(ushort status)
 	}
 }
 
-fn char[] build_http_response(ushort status, String content_type, char[] body, Allocator allocator = mem)
+fn char[] build_http_response(ushort status, String content_type, char[] body, Allocator allocator = LOCSEND_ALLOC)
 {
 	String reason = status_reason(status);
 	@stack_mem(256; Allocator smem)
@@ -160,14 +164,14 @@ fn char[] build_http_response(ushort status, String content_type, char[] body, A
 		ds.append("Access-Control-Allow-Origin: *\r\n");
 		ds.append("\r\n");
 		usz head_len = (usz)ds.len();
-		char* out = (char*)mem::malloc((sz)(head_len + body.len));
+		char* out = (char*)libc::malloc((sz)(head_len + body.len));
 		mem::copy(out, ds.str_view().ptr, (sz)head_len);
 		if (body.len > 0) mem::copy(out + head_len, body.ptr, (sz)body.len);
 		return out[:head_len + body.len];
 	};
 }
 
-fn char[] build_http_response_text(ushort status, String content_type, String body, Allocator allocator = mem)
+fn char[] build_http_response_text(ushort status, String content_type, String body, Allocator allocator = LOCSEND_ALLOC)
 {
 	return build_http_response(status, content_type, (char[])body, allocator);
 }

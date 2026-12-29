@@ -135,7 +135,7 @@ fn usz? udp_recv_from(Socket* sock, char[] buf, String* out_ip, ushort* out_port
 			(int)((host_ip >> 16) & 0xFF),
 			(int)((host_ip >> 8) & 0xFF),
 			(int)(host_ip & 0xFF));
-		*out_ip = ds.str_view().copy(mem);
+		*out_ip = ds.str_view().copy(LOCSEND_ALLOC);
 	};
 	*out_port = htons_u16(sa.sin_port);
 	return (usz)n;
@@ -217,7 +217,8 @@ fn long parse_content_length(String headers)
 		if (line_end > headers.len) line_end = headers.len;
 		if (pos > line_end) break;
 		String line = headers[pos:line_end - pos];
-		String lower = line.to_lower_tcopy();
+		String lower = line.to_lower_copy(LOCSEND_ALLOC);
+		defer libc::free(lower.ptr);
 		if (lower.starts_with("content-length:"))
 		{
 			String v = line["content-length:".len..].trim();
@@ -229,10 +230,10 @@ fn long parse_content_length(String headers)
 	return -1;
 }
 
-fn char[]? Conn.read_http_message(&self, Allocator allocator = mem)
+fn char[]? Conn.read_http_message(&self, Allocator allocator = LOCSEND_ALLOC)
 {
 	usz cap = MAX_HEADER_BYTES + MAX_JSON_BYTES;
-	char* buf = (char*)mem::malloc((sz)cap);
+	char* buf = (char*)libc::malloc((sz)cap);
 	usz len = 0;
 	usz header_end = 0;
 	bool got_header = false;
@@ -245,10 +246,10 @@ fn char[]? Conn.read_http_message(&self, Allocator allocator = mem)
 			if (!got_header && newcap > MAX_HEADER_BYTES) newcap = MAX_HEADER_BYTES;
 			if (newcap <= cap)
 			{
-				mem::free(buf);
+				libc::free(buf);
 				return TOO_MANY~;
 			}
-			char* nb = (char*)mem::realloc(buf, (sz)newcap);
+			char* nb = (char*)libc::realloc(buf, (sz)newcap);
 			buf = nb;
 			cap = newcap;
 		}
@@ -269,13 +270,13 @@ fn char[]? Conn.read_http_message(&self, Allocator allocator = mem)
 				if (need < 0) need = 0;
 				if ((ulong)need > MAX_BODY_BYTES)
 				{
-					mem::free(buf);
+					libc::free(buf);
 					return TOO_MANY~;
 				}
 				usz total = header_end + 4 + (usz)need;
 				if (total > cap)
 				{
-					char* nb = (char*)mem::realloc(buf, (sz)total);
+					char* nb = (char*)libc::realloc(buf, (sz)total);
 					buf = nb;
 					cap = total;
 				}
@@ -283,7 +284,7 @@ fn char[]? Conn.read_http_message(&self, Allocator allocator = mem)
 			}
 			else if (len >= MAX_HEADER_BYTES)
 			{
-				mem::free(buf);
+				libc::free(buf);
 				return TOO_MANY~;
 			}
 		}
@@ -299,6 +300,6 @@ fn char[]? Conn.read_http_message(&self, Allocator allocator = mem)
 		if (total > len) total = len;
 		return buf[:total];
 	}
-	mem::free(buf);
+	libc::free(buf);
 	return PROTO_ERROR~;
 }

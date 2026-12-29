@@ -15,9 +15,18 @@ fn void test_device_json_roundtrip() @test
 		.download = false,
 	};
 	String json = locsend::device_info_to_json(&info, mem);
+	defer free(json.ptr);
 	locsend::DeviceInfo? parsed = locsend::device_info_from_json(json, mem);
 	test::eq(@ok(parsed), true);
 	locsend::DeviceInfo p = parsed!!;
+	defer
+	{
+		free(p.alias_name.ptr);
+		free(p.version.ptr);
+		if (p.has_device_model) free(p.device_model.ptr);
+		free(p.fingerprint.ptr);
+		free(p.protocol.ptr);
+	}
 	test::eq(p.alias_name, "test");
 	test::eq(p.fingerprint, "abc123");
 	test::eq(p.port, 53317);
@@ -27,6 +36,7 @@ fn void test_device_json_roundtrip() @test
 fn void test_sanitize_filename() @test
 {
 	String s = locsend::sanitize_filename("../a/b:c?.txt", mem);
+	defer free(s.ptr);
 	test::eq(s.len > 0, true);
 	test::eq(s.contains("/"), false);
 }

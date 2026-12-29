@@ -2,9 +2,14 @@ module locsend;
 
 import std::collections::map;
 import std::collections::object;
+import std::core::mem::allocators;
 import std::net;
 import std::net::tcp;
 import std::thread;
+
+// Non-thread-local libc-backed allocator: C3's default `mem` is a `tlocal`
+// initialized by C3 startup, which does not run when linked into a V binary.
+const Allocator LOCSEND_ALLOC = &allocators::LIBC_ALLOCATOR;
 
 const String PROTOCOL_VERSION = "2.1";
 const String PROTOCOL_HTTP = "http";
@@ -159,8 +164,8 @@ fn void Runtime.init(&self, Config config)
 	self.config = config;
 	self.ssl_ctx = null;
 	self.mu.init()!!;
-	self.sessions.init(mem);
-	self.peers.init(mem);
+	self.sessions.init(LOCSEND_ALLOC);
+	self.peers.init(LOCSEND_ALLOC);
 }
 
 fn void Runtime.free(&self)

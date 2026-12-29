@@ -1,4 +1,5 @@
 module locsend;
+import libc;
 
 import std::core::mem;
 import std::io;
@@ -34,13 +35,15 @@ fn void Discovery.close(&self)
 
 fn void? Discovery.announce(&self, bool announce = true)
 {
-	String body = make_multicast_body(&self.rt.self_info, announce, tmem);
+	String body = make_multicast_body(&self.rt.self_info, announce, LOCSEND_ALLOC);
+	defer libc::free(body.ptr);
 	udp_send_to(&self.udp_sock, MULTICAST_GROUP, (ushort)self.rt.config.port, (char[])body)!;
 }
 
 fn void? Discovery.respond(&self, String ip, ushort port)
 {
-	String body = make_multicast_body(&self.rt.self_info, false, tmem);
+	String body = make_multicast_body(&self.rt.self_info, false, LOCSEND_ALLOC);
+	defer libc::free(body.ptr);
 	udp_send_to(&self.udp_sock, ip, port, (char[])body)!;
 }
 
@@ -59,7 +62,7 @@ fn void Discovery.poll_once(&self, long timeout_ms = 500)
 	usz? got = udp_recv_from(&self.udp_sock, buf[..], &ip, &port);
 	if (catch got) return;
 	String body = (String)buf[:got];
-	MulticastMessage msg = parse_multicast_message(body, mem);
+	MulticastMessage msg = parse_multicast_message(body, LOCSEND_ALLOC);
 	if (!msg.valid) return;
 	if (msg.info.fingerprint == self.rt.self_info.fingerprint) return;
 
@@ -67,13 +70,14 @@ fn void Discovery.poll_once(&self, long timeout_ms = 500)
 	p.info = msg.info;
 	p.ip = ip;
 	p.last_seen_ms = now_ms();
-	self.rt.peers.set(msg.info.fingerprint.copy(mem), p);
+	self.rt.peers.set(msg.info.fingerprint.copy(LOCSEND_ALLOC), p);
 
 	if (msg.announce)
 	{
 		// Best-effort UDP response + HTTP register fallback.
 		(void)self.respond(ip, (ushort)msg.info.port);
-		String base = make_base_url(msg.info.protocol, ip, msg.info.port, tmem);
+		String base = make_base_url(msg.info.protocol, ip, msg.info.port, LOCSEND_ALLOC);
+		defer libc::free(base.ptr);
 		(void)client_register(base, &self.rt.self_info);
 	}
 }

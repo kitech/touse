@@ -1,6 +1,8 @@
 module locsend;
+import libc;
 
 import std::core::mem;
+import std::core::mem::alloc;
 import std::hash::sha256;
 import std::io;
 import std::math::random;
@@ -83,13 +85,13 @@ fn void openssl_init_once()
 	(void)openssl_init_crypto(0, null);
 }
 
-fn String sha256_hex_bytes(char[] data, Allocator allocator = mem)
+fn String sha256_hex_bytes(char[] data, Allocator allocator = LOCSEND_ALLOC)
 {
 	char[32] hash = sha256::hash(data);
 	return bytes_to_hex(hash[..], allocator);
 }
 
-fn String? sha256_hex_file(String path, Allocator allocator = mem)
+fn String? sha256_hex_file(String path, Allocator allocator = LOCSEND_ALLOC)
 {
 	File f = file::open(path, "rb")!;
 	defer (void)f.close();
@@ -106,13 +108,13 @@ fn String? sha256_hex_file(String path, Allocator allocator = mem)
 	return bytes_to_hex(out[..], allocator);
 }
 
-fn String? cert_fingerprint_sha256_hex(OsslX509* cert, Allocator allocator = mem)
+fn String? cert_fingerprint_sha256_hex(OsslX509* cert, Allocator allocator = LOCSEND_ALLOC)
 {
 	// First query DER length, then allocate using our own allocator.
 	OssInt der_len = i2d_x509(cert, null);
 	if (der_len <= 0) return CRYPTO_ERROR~;
-	char[] der = mem::new_array(char, (usz)der_len);
-	defer mem::free(der.ptr);
+	char[] der = alloc::new_array(LOCSEND_ALLOC, char, (usz)der_len);
+	defer libc::free(der.ptr);
 	char* p = der.ptr;
 	OssInt written = i2d_x509(cert, &p);
 	if (written <= 0) return CRYPTO_ERROR~;
@@ -150,7 +152,9 @@ fn OsslX509*? generate_self_signed_cert(OsslEvpPkey* pkey, String cn)
 		return CRYPTO_ERROR~;
 	}
 	OsslX509Name* name = x509_get_subject_name(x);
-	if (x509_name_add_entry_by_txt(name, "CN", MBSTRING_ASC, cn.zstr_tcopy(), -1, -1, 0) != 1)
+	ZString zcn = cn.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zcn);
+	if (x509_name_add_entry_by_txt(name, "CN", MBSTRING_ASC, zcn, -1, -1, 0) != 1)
 	{
 		x509_free(x);
 		return CRYPTO_ERROR~;
@@ -166,12 +170,16 @@ fn OsslX509*? generate_self_signed_cert(OsslEvpPkey* pkey, String cn)
 
 fn void? write_pem_key_cert(String key_path, String cert_path, OsslEvpPkey* pkey, OsslX509* cert)
 {
-	OsslBio* kb = bio_new_file(key_path.zstr_tcopy(), "wb");
+	ZString zk = key_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zk);
+	OsslBio* kb = bio_new_file(zk, "wb");
 	if (kb == null) return IO_ERROR~;
 	defer (void)bio_free(kb);
 	if (pem_write_bio_private_key(kb, pkey, null, null, 0, null, null) != 1) return CRYPTO_ERROR~;
 
-	OsslBio* cb = bio_new_file(cert_path.zstr_tcopy(), "wb");
+	ZString zc = cert_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zc);
+	OsslBio* cb = bio_new_file(zc, "wb");
 	if (cb == null) return IO_ERROR~;
 	defer (void)bio_free(cb);
 	if (pem_write_bio_x509(cb, cert) != 1) return CRYPTO_ERROR~;
@@ -179,7 +187,9 @@ fn void? write_pem_key_cert(String key_path, String cert_path, OsslEvpPkey* pkey
 
 fn OsslEvpPkey*? read_pem_key(String key_path)
 {
-	OsslBio* b = bio_new_file(key_path.zstr_tcopy(), "rb");
+	ZString zk = key_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zk);
+	OsslBio* b = bio_new_file(zk, "rb");
 	if (b == null) return IO_ERROR~;
 	defer (void)bio_free(b);
 	OsslEvpPkey* pkey = pem_read_bio_private_key(b, null, null, null);
@@ -189,7 +199,9 @@ fn OsslEvpPkey*? read_pem_key(String key_path)
 
 fn OsslX509*? read_pem_cert(String cert_path)
 {
-	OsslBio* b = bio_new_file(cert_path.zstr_tcopy(), "rb");
+	ZString zc = cert_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zc);
+	OsslBio* b = bio_new_file(zc, "rb");
 	if (b == null) return IO_ERROR~;
 	defer (void)bio_free(b);
 	OsslX509* cert = pem_read_bio_x509(b, null, null, null);
@@ -204,7 +216,7 @@ struct CertMaterial
 	String fingerprint;
 }
 
-fn CertMaterial? ensure_self_signed_cert(String cert_path, String key_path, String cn, Allocator allocator = mem)
+fn CertMaterial? ensure_self_signed_cert(String cert_path, String key_path, String cn, Allocator allocator = LOCSEND_ALLOC)
 {
 	openssl_init_once();
 	if (file_exists(cert_path) && file_exists(key_path))
@@ -240,12 +252,16 @@ fn OsslSslCtx*? make_server_ssl_ctx(String cert_path, String key_path)
 	OsslSslCtx* ctx = ssl_ctx_new(tls_server_method());
 	if (ctx == null) return CRYPTO_ERROR~;
 	ssl_ctx_set_verify(ctx, SSL_VERIFY_NONE, null);
-	if (ssl_ctx_use_certificate_file(ctx, cert_path.zstr_tcopy(), SSL_FILETYPE_PEM) != 1)
+	ZString zc = cert_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zc);
+	if (ssl_ctx_use_certificate_file(ctx, zc, SSL_FILETYPE_PEM) != 1)
 	{
 		ssl_ctx_free(ctx);
 		return CRYPTO_ERROR~;
 	}
-	if (ssl_ctx_use_private_key_file(ctx, key_path.zstr_tcopy(), SSL_FILETYPE_PEM) != 1)
+	ZString zk = key_path.zstr_copy(LOCSEND_ALLOC);
+	defer libc::free((void*)zk);
+	if (ssl_ctx_use_private_key_file(ctx, zk, SSL_FILETYPE_PEM) != 1)
 	{
 		ssl_ctx_free(ctx);
 		return CRYPTO_ERROR~;

@@ -1,4 +1,5 @@
 module locsend;
+import libc;
 
 import std::collections::object;
 import std::collections::map;
@@ -16,7 +17,7 @@ struct HttpResult
 
 fn void HttpResult.free(&self)
 {
-	if (self.body.ptr != null) mem::free(self.body.ptr);
+	if (self.body.ptr != null) libc::free(self.body.ptr);
 	self.body = {};
 	self.body_text = "";
 }
@@ -36,7 +37,7 @@ fn usz curl_write_cb(char* ptr, usz size, usz nmemb, void* userdata)
 	{
 		usz newcap = (b.cap == 0) ? 4096 : b.cap * 2;
 		while (newcap < b.len + n + 1) newcap *= 2;
-		char* nd = (char*)mem::realloc(b.data, (sz)newcap);
+		char* nd = (char*)libc::realloc(b.data, (sz)newcap);
 		b.data = nd;
 		b.cap = newcap;
 	}
@@ -63,7 +64,8 @@ fn HttpResult? http_request(String method, String url, String content_type, char
 			if (url.contains("?")) { du.append("&pin="); } else { du.append("?pin="); }
 			du.append(encode_query_value(pin_code, smem));
 		}
-		ZString zurl = ((String)du.str_view()).zstr_tcopy();
+		ZString zurl = ((String)du.str_view()).zstr_copy(LOCSEND_ALLOC);
+		defer libc::free((void*)zurl);
 
 		(void)curl::easy_setopt(c, curl::CurlOption.URL, zurl);
 		(void)curl::easy_setopt(c, curl::CurlOption.FOLLOWLOCATION, (long)1);
@@ -82,7 +84,9 @@ fn HttpResult? http_request(String method, String url, String content_type, char
 			DString dh = dstring::new_with_capacity(smem, 64);
 			dh.append("Content-Type: ");
 			dh.append(content_type);
-			headers = curl::slist_append(headers, ((String)dh.str_view()).zstr_tcopy());
+			ZString zct = ((String)dh.str_view()).zstr_copy(LOCSEND_ALLOC);
+			headers = curl::slist_append(headers, zct);
+			libc::free((void*)zct);
 		}
 		if (headers != null) (void)curl::easy_setopt(c, curl::CurlOption.HTTPHEADER, headers);
 
@@ -94,7 +98,9 @@ fn HttpResult? http_request(String method, String url, String content_type, char
 		}
 		else if (method != "GET")
 		{
-			(void)curl::easy_setopt(c, curl::CurlOption.CUSTOMREQUEST, method.zstr_tcopy());
+			ZString zmethod = method.zstr_copy(LOCSEND_ALLOC);
+			defer libc::free((void*)zmethod);
+			(void)curl::easy_setopt(c, curl::CurlOption.CUSTOMREQUEST, zmethod);
 			if (body.len > 0)
 			{
 				(void)curl::easy_setopt(c, curl::CurlOption.POSTFIELDS, body.ptr);
@@ -105,7 +111,7 @@ fn HttpResult? http_request(String method, String url, String content_type, char
 		CurlResult res = curl::easy_perform(c);
 		if (res != CurlResult.OK)
 		{
-			if (buf.data != null) mem::free(buf.data);
+			if (buf.data != null) libc::free(buf.data);
 			return CURL_ERROR~;
 		}
 		CLong status = 0;
@@ -118,14 +124,15 @@ fn HttpResult? http_request(String method, String url, String content_type, char
 	};
 }
 
-fn String make_base_url(String protocol, String host, int port, Allocator allocator = mem)
+fn String make_base_url(String protocol, String host, int port, Allocator allocator = LOCSEND_ALLOC)
 {
-	return string::format(allocator, "%s://%s:%d", protocol, host, port);
+	return fmt_alloc(allocator, "%s://%s:%d", protocol, host, port);
 }
 
-fn DeviceInfo? client_info(String base_url, Allocator allocator = mem)
+fn DeviceInfo? client_info(String base_url, Allocator allocator = LOCSEND_ALLOC)
 {
-	String url = string::tformat("%s/api/localsend/v2/info", base_url);
+	String url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/info", base_url);
+	defer libc::free(url.ptr);
 	HttpResult r = http_request("GET", url, "", {}, "", false, 3000)!;
 	defer r.free();
 	if (r.status < 200 || r.status >= 300) return PROTO_ERROR~;
@@ -134,8 +141,10 @@ fn DeviceInfo? client_info(String base_url, Allocator allocator = mem)
 
 fn bool client_register(String base_url, DeviceInfo* self)
 {
-	String url = string::tformat("%s/api/localsend/v2/register", base_url);
-	String body = device_info_to_json(self, tmem);
+	String url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/register", base_url);
+	defer libc::free(url.ptr);
+	String body = device_info_to_json(self, LOCSEND_ALLOC);
+	defer libc::free(body.ptr);
 	HttpResult r = http_request("POST", url, "application/json", (char[])body, "", false, 3000) ?? (HttpResult){};
 	bool ok = r.status >= 200 && r.status < 300;
 	r.free();
@@ -157,25 +166,27 @@ fn void PrepareResult.free(&self)
 fn PrepareResult? client_prepare_upload(String base_url, DeviceInfo* self, FileMeta[] files,
 	String pin_code = "", bool has_pin = false)
 {
-	String url = string::tformat("%s/api/localsend/v2/prepare-upload", base_url);
-	String body = make_prepare_upload_body(self, files, tmem);
+	String url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/prepare-upload", base_url);
+	defer libc::free(url.ptr);
+	String body = make_prepare_upload_body(self, files, LOCSEND_ALLOC);
+	defer libc::free(body.ptr);
 	HttpResult r = http_request("POST", url, "application/json", (char[])body, pin_code, has_pin, 10000)!;
 	defer r.free();
 
 	PrepareResult pr;
 	pr.status = r.status;
-	pr.file_tokens.init(mem);
+	pr.file_tokens.init(LOCSEND_ALLOC);
 	if (r.status < 200 || r.status >= 300) return pr;
 
-	Object*? root = json::tparse(r.body_text);
+	Object*? root = json::parse(LOCSEND_ALLOC, r.body_text);
 	if (catch root) return pr;
 	defer root.free();
-	pr.session_id = (obj_get_string(root, "sessionId") ?? "").copy(mem);
+	pr.session_id = (obj_get_string(root, "sessionId") ?? "").copy(LOCSEND_ALLOC);
 	if (try fmap = obj_get_object(root, "files"))
 	{
 		fmap.@each_entry(; String key, Object* val)
 		{
-			if (val.is_string()) pr.file_tokens.set(key.copy(mem), val.s.copy(mem));
+			if (val.is_string()) pr.file_tokens.set(key.copy(LOCSEND_ALLOC), val.s.copy(LOCSEND_ALLOC));
 		};
 	}
 	return pr;
@@ -202,7 +213,10 @@ fn long? client_upload(String base_url, String session_id, String file_id, Strin
 
 fn void client_cancel(String base_url, String session_id)
 {
-	String url = string::tformat("%s/api/localsend/v2/cancel?sessionId=%s", base_url, encode_query_value(session_id, tmem));
+	String q = encode_query_value(session_id, LOCSEND_ALLOC);
+	defer libc::free(q.ptr);
+	String url = fmt_alloc(LOCSEND_ALLOC, "%s/api/localsend/v2/cancel?sessionId=%s", base_url, q);
+	defer libc::free(url.ptr);
 	HttpResult r = http_request("POST", url, "", {}, "", false, 3000) ?? (HttpResult){};
 	r.free();
 }
@@ -210,20 +224,20 @@ fn void client_cancel(String base_url, String session_id)
 fn void? client_send_file(String base_url, DeviceInfo* self, String file_path,
 	String pin_code = "", bool has_pin = false)
 {
-	char[] data = read_file_bytes(file_path, mem)!;
-	defer mem::free(data.ptr);
+	char[] data = read_file_bytes(file_path, LOCSEND_ALLOC)!;
+	defer libc::free(data.ptr);
 
 	String name = file_path;
 	if (try p = file_path.rindex_of_char('/')) name = file_path[(usz)p + 1..];
-	name = sanitize_filename(name, mem);
+	name = sanitize_filename(name, LOCSEND_ALLOC);
 
 	FileMeta[1] metas;
 	metas[0] = {
-		.id = "file-0".copy(mem),
+		.id = "file-0".copy(LOCSEND_ALLOC),
 		.file_name = name,
 		.size = (ulong)data.len,
-		.file_type = "application/octet-stream".copy(mem),
-		.sha256 = sha256_hex_bytes(data, mem),
+		.file_type = "application/octet-stream".copy(LOCSEND_ALLOC),
+		.sha256 = sha256_hex_bytes(data, LOCSEND_ALLOC),
 		.has_sha256 = true,
 	};
 
