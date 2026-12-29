@@ -18,8 +18,8 @@
 extern "C" {
 #endif
 
-// Why the last ntipc_listen, ntipc_accept or ntipc_connect on this thread
-// failed, as ntipc_last_error() reports it.
+// Why the last ntipc_listen, ntipc_accept, ntipc_connect or ntipc_list_servers
+// on this thread failed, as ntipc_last_error() reports it.
 #define NTIPC_ERROR_NONE 0
 #define NTIPC_ERROR_FAILED 1
 #define NTIPC_ERROR_NOT_OWNED 2
@@ -47,6 +47,21 @@ void* ntipc_accept(void* listener);
 // take this client for up to `timeoutMs`, or for as long as it takes with 0
 // or less; NULL when there is none (ntipc_last_error says why).
 void* ntipc_connect(const char* name, int timeoutMs);
+
+// All live listeners of this user in this process's runtime directory, as a
+// list handle, or NULL on failure (ntipc_last_error says why). An empty list
+// is not NULL. Names are usable with ntipc_connect; on Unix they are the
+// canonical socket names described in PROTOCOL.md.
+void* ntipc_list_servers(void);
+
+// The number of names in `list` (0 for NULL).
+int ntipc_server_list_count(void* list);
+
+// The name at 0-based `index`, or NULL when out of range; valid until freed.
+const char* ntipc_server_list_get(void* list, int index);
+
+// Frees a list from ntipc_list_servers.
+void ntipc_server_list_free(void* list);
 
 // Closes a listener or a connection, and frees it.
 void ntipc_close(void* handle);

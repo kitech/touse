@@ -971,4 +971,59 @@ void ntipc_set_socket_buffer_for_test(int bytes)
 	(void)bytes;
 }
 
+void* ntipc_list_servers(void)
+{
+	n_set_last_error(NTIPC_ERROR_FAILED);
+	const struct process_user* user = process_user_get();
+	if (!user->valid)
+	{
+		return NULL;
+	}
+	char prefix[512];
+	snprintf(prefix, sizeof(prefix), "native-ipc-%s-", user->text);
+	size_t prefix_len = strlen(prefix);
+	char pattern[560];
+	snprintf(pattern, sizeof(pattern), "\\\\.\\pipe\\%s*", prefix);
+	struct ntipc_server_list* list = (struct ntipc_server_list*)calloc(1, sizeof(*list));
+	if (list == NULL)
+	{
+		return NULL;
+	}
+	WIN32_FIND_DATAA data;
+	HANDLE find = FindFirstFileA(pattern, &data);
+	if (find == INVALID_HANDLE_VALUE)
+	{
+		if (GetLastError() == ERROR_FILE_NOT_FOUND)
+		{
+			n_set_last_error(NTIPC_ERROR_NONE);
+			return list;
+		}
+		ntipc_server_list_free(list);
+		return NULL;
+	}
+	bool failed = false;
+	do
+	{
+		if (strncmp(data.cFileName, prefix, prefix_len) == 0)
+		{
+			if (!n_server_list_add(list, data.cFileName + prefix_len))
+			{
+				failed = true;
+				break;
+			}
+		}
+	} while (FindNextFileA(find, &data));
+	DWORD last_error = GetLastError();
+	FindClose(find);
+	if (failed || (last_error != ERROR_NO_MORE_FILES && last_error != ERROR_SUCCESS))
+	{
+		ntipc_server_list_free(list);
+		n_set_last_error(NTIPC_ERROR_FAILED);
+		return NULL;
+	}
+	n_server_list_sort(list);
+	n_set_last_error(NTIPC_ERROR_NONE);
+	return list;
+}
+
 #endif

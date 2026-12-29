@@ -30,6 +30,21 @@
 
 跨 App（APK↔Termux、APK↔APK）：Binder / AIDL / ContentProvider 可传 fd/socketpair，不走 TCP。Linux/Android `sun_path` 上限 108 字节，macOS 104 字节，超长会失败。
 
+## 列出监听端
+
+```c
+void* list = ntipc_list_servers();
+int count = ntipc_server_list_count(list);
+for (int i = 0; i < count; i++)
+{
+	const char* name = ntipc_server_list_get(list, i);
+	printf("%s\n", name);
+}
+ntipc_server_list_free(list);
+```
+
+仅列出当前用户当前运行目录中仍持有 `.lock` 的活跃 listener。POSIX 返回协议规定的 canonical socket 名；Windows 返回 pipe 后缀中的原名。
+
 ## 构建（Linux/macOS）
 
 ```sh

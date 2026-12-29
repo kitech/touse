@@ -108,6 +108,63 @@ static void test_name_in_use(void)
 	ntipc_close(l1);
 }
 
+static bool list_has(void* list, const char* name)
+{
+	int count = ntipc_server_list_count(list);
+	for (int i = 0; i < count; i++)
+	{
+		const char* entry = ntipc_server_list_get(list, i);
+		if (entry != NULL && strcmp(entry, name) == 0)
+		{
+			return true;
+		}
+	}
+	return false;
+}
+
+static void test_list_servers(void)
+{
+	void* l1 = ntipc_listen("ntipc-test-list-a");
+	CHECK(l1 != NULL, "listen list a");
+	void* l2 = ntipc_listen("ntipc-test-list-b");
+	CHECK(l2 != NULL, "listen list b");
+	void* list = ntipc_list_servers();
+	CHECK(list != NULL, "list servers");
+	if (list != NULL)
+	{
+		CHECK(list_has(list, "ntipc-test-list-a"), "list has a");
+		CHECK(list_has(list, "ntipc-test-list-b"), "list has b");
+		int count = ntipc_server_list_count(list);
+		CHECK(ntipc_server_list_get(list, count) == NULL, "list get out of range");
+		CHECK(ntipc_server_list_get(list, -1) == NULL, "list get negative");
+		ntipc_server_list_free(list);
+	}
+	if (l1 != NULL)
+	{
+		ntipc_close(l1);
+	}
+	list = ntipc_list_servers();
+	CHECK(list != NULL, "list servers after close");
+	if (list != NULL)
+	{
+		CHECK(!list_has(list, "ntipc-test-list-a"), "list lacks a");
+		CHECK(list_has(list, "ntipc-test-list-b"), "list still has b");
+		ntipc_server_list_free(list);
+	}
+	if (l2 != NULL)
+	{
+		ntipc_close(l2);
+	}
+	list = ntipc_list_servers();
+	CHECK(list != NULL, "list servers empty");
+	if (list != NULL)
+	{
+		CHECK(!list_has(list, "ntipc-test-list-a"), "empty lacks a");
+		CHECK(!list_has(list, "ntipc-test-list-b"), "empty lacks b");
+		ntipc_server_list_free(list);
+	}
+}
+
 static void test_connect_timeout(void)
 {
 	void* c = ntipc_connect("ntipc-no-such-listener-xyz", 150);
@@ -197,6 +254,7 @@ int main(void)
 	test_round_trip();
 	test_peer_loss();
 	test_name_in_use();
+	test_list_servers();
 	test_connect_timeout();
 	test_many_clients();
 	test_framing_large();

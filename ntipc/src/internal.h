@@ -24,6 +24,16 @@ struct ntipc_handle_base
 	uint32_t kind;
 };
 
+// A snapshot of live listener names, sorted with strcmp.
+struct ntipc_server_list
+{
+	char** names;
+	int count;
+	int cap;
+};
+bool n_server_list_add(struct ntipc_server_list* list, const char* name);
+void n_server_list_sort(struct ntipc_server_list* list);
+
 // How long a connect waits between tries, and the longest a listener
 // waits for a client that has connected to say hello.
 #define NTIPC_CONNECT_WAIT_SLICE_MS 50

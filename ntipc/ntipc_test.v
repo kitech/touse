@@ -126,3 +126,33 @@ fn test_connect_timeout() {
 	defer { c.close() }
 	assert false, 'connect should fail'
 }
+
+fn test_list_servers() {
+	a := 'ntipc-v-${os.getpid()}-list-a'
+	b := 'ntipc-v-${os.getpid()}-list-b'
+	mut first := listen(a) or {
+		assert false, err.msg()
+		return
+	}
+	defer { first.close() }
+	mut second := listen(b) or {
+		assert false, err.msg()
+		return
+	}
+	defer { second.close() }
+
+	names := list_servers() or {
+		assert false, err.msg()
+		return
+	}
+	assert a in names
+	assert b in names
+
+	first.close()
+	after := list_servers() or {
+		assert false, err.msg()
+		return
+	}
+	assert a !in after
+	assert b in after
+}

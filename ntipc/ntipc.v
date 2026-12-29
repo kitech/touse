@@ -56,6 +56,10 @@ pub const (
 fn C.ntipc_listen(name &char) voidptr
 fn C.ntipc_accept(listener voidptr) voidptr
 fn C.ntipc_connect(name &char, timeout_ms int) voidptr
+fn C.ntipc_list_servers() voidptr
+fn C.ntipc_server_list_count(list voidptr) int
+fn C.ntipc_server_list_get(list voidptr, index int) &char
+fn C.ntipc_server_list_free(list voidptr)
 fn C.ntipc_close(handle voidptr)
 fn C.ntipc_bytes_available(conn voidptr) int
 fn C.ntipc_read(conn voidptr, buf &u8, size int) int
@@ -94,6 +98,23 @@ pub fn connect(name string, timeout_ms int) !Conn {
 		return error(last_error().msg())
 	}
 	return Conn{h}
+}
+
+pub fn list_servers() ![]string {
+	list := C.ntipc_list_servers()
+	if list == voidptr(0) {
+		return error(last_error().msg())
+	}
+	defer {
+		C.ntipc_server_list_free(list)
+	}
+	count := C.ntipc_server_list_count(list)
+	mut names := []string{cap: count}
+	for i in 0 .. count {
+		name := unsafe { cstring_to_vstring(C.ntipc_server_list_get(list, i)) }
+		names << name
+	}
+	return names
 }
 
 pub fn (l Listener) accept() !Conn {

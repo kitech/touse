@@ -1,6 +1,7 @@
 #include "internal.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if !defined(_WIN32)
@@ -167,4 +168,74 @@ int64_t n_now_ms(void)
 bool n_another_try(bool forever, int64_t deadline)
 {
 	return forever || n_now_ms() + NTIPC_CONNECT_WAIT_SLICE_MS < deadline;
+}
+
+bool n_server_list_add(struct ntipc_server_list* list, const char* name)
+{
+	if (list->count == list->cap)
+	{
+		int cap = list->cap == 0 ? 8 : list->cap * 2;
+		char** next = (char**)realloc(list->names, (size_t)cap * sizeof(*next));
+		if (next == NULL)
+		{
+			return false;
+		}
+		list->names = next;
+		list->cap = cap;
+	}
+	size_t length = strlen(name);
+	char* copy = (char*)malloc(length + 1);
+	if (copy == NULL)
+	{
+		return false;
+	}
+	memcpy(copy, name, length + 1);
+	list->names[list->count++] = copy;
+	return true;
+}
+
+static int compare_names(const void* left, const void* right)
+{
+	const char* const* a = (const char* const*)left;
+	const char* const* b = (const char* const*)right;
+	return strcmp(*a, *b);
+}
+
+void n_server_list_sort(struct ntipc_server_list* list)
+{
+	if (list->count > 1)
+	{
+		qsort(list->names, (size_t)list->count, sizeof(*list->names), compare_names);
+	}
+}
+
+int ntipc_server_list_count(void* handle)
+{
+	struct ntipc_server_list* list = (struct ntipc_server_list*)handle;
+	return list == NULL ? 0 : list->count;
+}
+
+const char* ntipc_server_list_get(void* handle, int index)
+{
+	struct ntipc_server_list* list = (struct ntipc_server_list*)handle;
+	if (list == NULL || index < 0 || index >= list->count)
+	{
+		return NULL;
+	}
+	return list->names[index];
+}
+
+void ntipc_server_list_free(void* handle)
+{
+	struct ntipc_server_list* list = (struct ntipc_server_list*)handle;
+	if (list == NULL)
+	{
+		return;
+	}
+	for (int i = 0; i < list->count; i++)
+	{
+		free(list->names[i]);
+	}
+	free(list->names);
+	free(list);
 }

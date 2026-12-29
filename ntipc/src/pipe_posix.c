@@ -2,6 +2,7 @@
 
 #include "internal.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -1055,6 +1056,102 @@ void ntipc_close(void* handle)
 		listener->kind = 0;
 		free(listener);
 	}
+}
+
+static bool listener_lock_active(const char* socket_path)
+{
+	char lock_path[N_SOCKET_LOCK_MAX];
+	int written = snprintf(lock_path, sizeof(lock_path), "%s.lock", socket_path);
+	if (written <= 0 || written >= (int)sizeof(lock_path))
+	{
+		return false;
+	}
+	int fd = open(lock_path, O_RDWR | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+	if (fd < 0)
+	{
+		return false;
+	}
+	struct stat info;
+	if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != geteuid())
+	{
+		close(fd);
+		return false;
+	}
+	int locked = flock(fd, LOCK_EX | LOCK_NB);
+	int error = errno;
+	if (locked == 0)
+	{
+		int ignored = flock(fd, LOCK_UN);
+		(void)ignored;
+	}
+	close(fd);
+	return locked != 0 && (error == EWOULDBLOCK || error == EAGAIN);
+}
+
+void* ntipc_list_servers(void)
+{
+	n_set_last_error(NTIPC_ERROR_FAILED);
+	char directory[N_SOCKET_DIR_MAX];
+	user_directory(directory);
+	if (directory[0] == '\0')
+	{
+		return NULL;
+	}
+	int present = check_user_directory(directory, false);
+	if (present < 0)
+	{
+		return NULL;
+	}
+	struct ntipc_server_list* list = (struct ntipc_server_list*)calloc(1, sizeof(*list));
+	if (list == NULL)
+	{
+		return NULL;
+	}
+	if (present == 0)
+	{
+		n_set_last_error(NTIPC_ERROR_NONE);
+		return list;
+	}
+	DIR* dir = opendir(directory);
+	if (dir == NULL)
+	{
+		ntipc_server_list_free(list);
+		return NULL;
+	}
+	struct dirent* entry;
+	while ((entry = readdir(dir)) != NULL)
+	{
+		if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+		{
+			continue;
+		}
+		char socket_path[N_SOCKET_PATH_MAX];
+		int written = snprintf(socket_path, sizeof(socket_path), "%s/%s", directory, entry->d_name);
+		if (written <= 0 || written >= (int)sizeof(socket_path))
+		{
+			continue;
+		}
+		struct stat info;
+		if (lstat(socket_path, &info) != 0 || !S_ISSOCK(info.st_mode) || info.st_uid != geteuid())
+		{
+			continue;
+		}
+		if (!listener_lock_active(socket_path))
+		{
+			continue;
+		}
+		if (!n_server_list_add(list, entry->d_name))
+		{
+			closedir(dir);
+			ntipc_server_list_free(list);
+			n_set_last_error(NTIPC_ERROR_FAILED);
+			return NULL;
+		}
+	}
+	closedir(dir);
+	n_server_list_sort(list);
+	n_set_last_error(NTIPC_ERROR_NONE);
+	return list;
 }
 
 int ntipc_bytes_available(void* handle)

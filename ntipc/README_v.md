@@ -46,3 +46,4 @@ v test .
 - 不指定 `v -cc gcc`，按 V 默认编译器；Windows/macOS 未在本机实测。
 - 运行目录全自动选择（可选 `NTIPC_RUNTIME_DIR` 覆盖）：Android APK 自动使用自身 `/data/user/<userId>/<package>/` 私有目录，Termux 自动使用 `$TMPDIR`；Linux/macOS 见 `README.md`。
 - 跨 App（APK↔Termux、APK↔APK）：Binder / AIDL / ContentProvider（可传 fd/socketpair，不走 TCP）。
+- 全量列出监听端：`names := ntipc.list_servers()!`（返回 `[]string`，可直接传给 `ntipc.connect`）。
