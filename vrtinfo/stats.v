@@ -68,6 +68,15 @@ pub fn ping_data() string {
 	)
 }
 
+pub fn uptime_data() string {
+	ms := uptime_ms()
+	return jobj(
+		'"start_unix_ms":${vcp.starttime.unix_milli()}',
+		'"uptime_ms":${ms}',
+		'"uptime_s":${ms / 1000}',
+	)
+}
+
 pub fn caps_data(extra []string) string {
 	mut cmds := []string{}
 	for c in command_names {

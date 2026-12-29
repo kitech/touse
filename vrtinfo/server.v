@@ -89,6 +89,7 @@ fn (s &Server) handle(raw string) string {
 		mut data := '{}'
 		match req.cmd {
 			'ping'       { data = ping_data() }
+			'uptime'     { data = uptime_data() }
 			'caps'       { data = caps_data(s.cmd_order) }
 			'info'       { data = info_data() }
 			'gc.stats'   { data = gc_data() }
@@ -152,7 +153,7 @@ fn (s &Server) handle(raw string) string {
 
 fn serve_loop(p voidptr) voidptr {
 	s := &Server(p)
-	yco.register_mycoro()
+	$if !macos { yco.register_mycoro() }
 	for s.running {
 		if c := s.listener.accept() {
 			vcp.info('vrtinfo: new connection ${s.name} fd=${c.descriptor_of()}')
@@ -169,7 +170,7 @@ fn conn_loop(p voidptr) voidptr {
 	box := &ConnBox(p)
 	mut conn := box.conn
 	fd := conn.descriptor_of()
-	yco.register_mycoro()
+	$if !macos { yco.register_mycoro() }
 	defer {
 		vcp.info('vrtinfo: connection closed fd=${fd}')
 		conn.close()

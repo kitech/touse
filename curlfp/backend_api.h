@@ -5,6 +5,11 @@
 #include <stdlib.h>
 #include <stdint.h>
 
+// hotfix old libcurl
+#ifndef CURLU_ALLOW_SPACE
+#define CURLU_ALLOW_SPACE (1<<11)
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif

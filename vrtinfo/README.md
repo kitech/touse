@@ -46,6 +46,7 @@
 | cmd | data |
 |-----|------|
 | `ping` | `pong, name, pid, uptime_ms` |
+| `uptime` | `start_unix_ms, uptime_ms, uptime_s` |
 | `caps` | `v, cmds[], write_cmds[], max_req, max_resp`；`write_cmds[]` 是会修改状态/触发动作的命令，`help` 里以 `*` 标记 |
 | `info` | `pid, name, exe, args[], start_unix_ms, uptime_ms, os, arch, cc, v_version, v_hash, tid, thread` |
 | `gc.stats` | `gc_no, free_space_divisor, full_freq, is_disabled, non_gc_bytes, inuse, free_bytes, unmapped, total_bytes, bytes_since_gc, obtained_from_os, gc_parallel, cur_thread_registered` |
