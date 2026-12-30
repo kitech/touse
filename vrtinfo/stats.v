@@ -403,7 +403,7 @@ pub fn threads_data() !string {
 }
 
 pub fn mem_data() !string {
-	$if linux {
+	$if linux || android || android_cross ? {
 		txt := os.read_file('/proc/self/status') or {
 			return error('cannot read /proc/self/status')
 		}

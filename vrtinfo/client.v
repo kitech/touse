@@ -26,5 +26,13 @@ pub fn (c Client) request(id string, cmd string, args string) !Reply {
 	raw := '{"v":${version},"id":${jstr(id)},"cmd":${jstr(cmd)},"args":${args}}'
 	ntipc.send_frame(c.conn, raw.bytes())!
 	resp := recv_frame(c.conn, max_response, 30000)!
-	return parse_reply(resp.bytestr())!
+	reply := parse_reply(resp.bytestr()) or {
+		text := resp.bytestr()
+		mut preview := text
+		if preview.len > 200 {
+			preview = preview[..100] + ' ... ' + preview[preview.len - 100..]
+		}
+		return error('parse reply failed: ${err.msg()} (len=${resp.len}) raw=`${jesc(preview)}`')
+	}
+	return reply
 }

@@ -63,8 +63,30 @@ pub fn service_name(pid int, tag string) string {
 	return '${service_prefix}-${pid}-${tag}'
 }
 
+const hex_digits = '0123456789abcdef'
+
 fn jesc(s string) string {
-	return s.replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r').replace('\t', '\\t')
+	mut out := ''
+	for i := 0; i < s.len; i++ {
+		c := s[i]
+		match c {
+			0x22 { out += '\\"' }
+			0x5c { out += '\\\\' }
+			0x08 { out += '\\b' }
+			0x0c { out += '\\f' }
+			0x0a { out += '\\n' }
+			0x0d { out += '\\r' }
+			0x09 { out += '\\t' }
+			else {
+				if c < 0x20 {
+					out += '\\u00' + hex_digits[int((c >> 4) & 0x0f)].ascii_str() + hex_digits[int(c & 0x0f)].ascii_str()
+				} else {
+					out += c.ascii_str()
+				}
+			}
+		}
+	}
+	return out
 }
 
 pub fn jstr(s string) string {
@@ -153,6 +175,13 @@ pub fn parse_reply(raw string) !Reply {
 }
 
 pub fn ok_response(id string, data string) string {
+	if data == '' {
+		return err_response(id, err_internal, 'empty response data')
+	}
+	jo := json.parse(data) or {
+		return err_response(id, err_internal, 'invalid response data: ${err.msg()}')
+	}
+	jo.freeit()
 	return '{"v":${version},"id":${jstr(id)},"ok":true,"data":${data}}'
 }
 
