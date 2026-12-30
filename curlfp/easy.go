@@ -1,6 +1,9 @@
 package curlfp
 
 /*
+
+#cgo android CFLAGS: -I/home/me/aprog/cxvendor/vendor/include
+
 #include "backend_api.h"
 
 */

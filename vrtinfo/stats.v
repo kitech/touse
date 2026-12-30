@@ -324,7 +324,7 @@ pub fn coro_data() string {
 pub fn coro_list_data() string {
 	mut st := yco.InnerStats{}
 	C.crn_get_stats(&st)
-	assert st.version == yco.struct_version
+	assert st.version == -int(sizeof(yco.InnerStats))
 	return jobj(
 		'"machine_total":${st.mch_totcnt}',
 		'"machine_active":${st.mch_actcnt}',
@@ -361,6 +361,7 @@ pub fn fibers_data() !string {
 			'"pkreason":${f.pkreason}',
 			'"stksz":${f.stksz}',
 			'"used_stksz":${f.used_stksz}',
+			'"createtime":${f.createtime}',
 		)
 	}
 	return jobj(
