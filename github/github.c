@@ -2645,6 +2645,51 @@ gh_client_repo_releases_latest(gh_client_t *client, const char *owner, const cha
 }
 
 gh_client_response_t*
+gh_client_repo_releases_latest_public(const char *owner, const char *repo)
+{
+    if (owner == NULL || owner[0] == '\0') {
+        return gh_client_error_response("error: owner arg is NULL or empty");
+    }
+    if (repo == NULL || repo[0] == '\0') {
+        return gh_client_error_response("error: repo arg is NULL or empty");
+    }
+
+    char url[DEFAULT_URL_SIZE] = {0};
+    int written = snprintf(url, sizeof(url), "%s%s/%s/releases/latest",
+                           GH_API_REPO_URL, owner, repo);
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: repository path too long");
+    }
+
+    gh_client_t client;
+    memset(&client, 0, sizeof(client));
+    client.curl = curl_easy_init();
+    if (client.curl == NULL) {
+        return gh_client_error_response("error: unable to initialize curl");
+    }
+    char user_agent[] = "User-Agent: bd-gh-c-lib";
+    client.user_agent = user_agent;
+
+    gh_client_response_t *response = gh_client_response_new();
+    if (response == NULL) {
+        curl_easy_cleanup(client.curl);
+        return NULL;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, client.user_agent);
+
+    gh_set_basic_curl_config(&client, client.curl, chunk, url, response);
+    curl_easy_setopt(client.curl, CURLOPT_FOLLOWLOCATION, 1L);
+    CURLcode res = curl_easy_perform(client.curl);
+    gh_client_response_t *result = gh_client_finish(client.curl, response, res, chunk);
+    curl_easy_cleanup(client.curl);
+    return result;
+}
+
+gh_client_response_t*
 gh_client_repo_release_by_tag(gh_client_t *client, const char *owner, const char *repo,
                               const char *tag)
 {

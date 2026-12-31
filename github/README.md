@@ -69,6 +69,17 @@ opts := github.default_search_repositories_opts()
 res := github.search_repositories_public('ripgrep', &opts)
 ```
 
+Anonymous latest release lookup:
+
+```c
+gh_client_response_t *res =
+    gh_client_repo_releases_latest_public("owner", "repo");
+```
+
+```v
+res := github.repo_releases_latest_public('owner', 'repo')
+```
+
 ### Proxy
 
 ```c

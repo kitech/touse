@@ -250,6 +250,16 @@ fn test_search_repositories_validation() {
 	client.free()
 }
 
+fn test_repo_releases_latest_public_validation() {
+	res := github.repo_releases_latest_public('', '')
+	assert !isnil(res)
+	if !isnil(res) {
+		assert res.err() != ''
+		assert !res.ok()
+		res.freeit()
+	}
+}
+
 fn progress_probe(p &github.Progress, userdata voidptr) int {
 	if isnil(userdata) && p.total < 0 {
 		return 1

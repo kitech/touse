@@ -640,6 +640,13 @@ gh_client_response_t*
 gh_client_repo_releases_latest(gh_client_t *client, const char *owner, const char *repo);
 
 /**
+ * Anonymous latest release lookup; never sends Authorization.
+ * Response memory must be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_repo_releases_latest_public(const char *owner, const char *repo);
+
+/**
  * Retrieve a release by the given tag. The response memory needs to be freed
  * by the caller. 
  */

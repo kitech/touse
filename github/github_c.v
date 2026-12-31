@@ -69,6 +69,7 @@ fn C.gh_client_repo_languages_list(client voidptr, owner &char, repo &char, opts
 // Release
 fn C.gh_client_repo_releases_list(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
 fn C.gh_client_repo_releases_latest(client voidptr, owner &char, repo &char) &Response
+fn C.gh_client_repo_releases_latest_public(owner &char, repo &char) &Response
 fn C.gh_client_repo_release_by_tag(client voidptr, owner &char, repo &char, tag &char) &Response
 fn C.gh_client_repo_release_by_id(client voidptr, owner &char, repo &char, id u32) &Response
 fn C.gh_client_repo_release_create(client voidptr, owner &char, repo &char, data &char) &Response
@@ -689,6 +690,10 @@ pub fn (c &Client) repo_releases_list(owner string, repo string, opts &ReqListOp
 
 pub fn (c &Client) repo_releases_latest(owner string, repo string) &Response {
     return C.gh_client_repo_releases_latest(c.ptr, &char(owner.str), &char(repo.str))
+}
+
+pub fn repo_releases_latest_public(owner string, repo string) &Response {
+    return C.gh_client_repo_releases_latest_public(&char(owner.str), &char(repo.str))
 }
 
 pub fn (c &Client) repo_release_by_tag(owner string, repo string, tag string) &Response {
