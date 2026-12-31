@@ -1922,6 +1922,119 @@ gh_client_repo_get(gh_client_t *client, const char *owner, const char *repo,
     return gh_client_finish(curl, response, res, chunk);
 }
 
+static int
+gh_client_search_append_params(char *url, size_t cap, size_t *used,
+                               const gh_client_search_repositories_opts_t *opts)
+{
+    if (opts == NULL) {
+        return 0;
+    }
+    if (opts->sort != NULL && opts->sort[0] != '\0') {
+        int n = snprintf(url + *used, cap - *used, "&sort=%s", opts->sort);
+        if (n < 0 || (size_t)n >= cap - *used) {
+            return -1;
+        }
+        *used += (size_t)n;
+    }
+    if (opts->order != NULL && opts->order[0] != '\0') {
+        int n = snprintf(url + *used, cap - *used, "&order=%s", opts->order);
+        if (n < 0 || (size_t)n >= cap - *used) {
+            return -1;
+        }
+        *used += (size_t)n;
+    }
+    if (opts->per_page > 0) {
+        int n = snprintf(url + *used, cap - *used, "&per_page=%u", opts->per_page);
+        if (n < 0 || (size_t)n >= cap - *used) {
+            return -1;
+        }
+        *used += (size_t)n;
+    }
+    if (opts->page > 0) {
+        int n = snprintf(url + *used, cap - *used, "&page=%u", opts->page);
+        if (n < 0 || (size_t)n >= cap - *used) {
+            return -1;
+        }
+        *used += (size_t)n;
+    }
+    return 0;
+}
+
+static gh_client_response_t*
+gh_client_search_repositories_impl(gh_client_t *client, const char *query,
+                                   const gh_client_search_repositories_opts_t *opts,
+                                   int include_token)
+{
+    if (client == NULL || client->curl == NULL) {
+        return gh_client_error_response("error: client is NULL");
+    }
+    if (query == NULL || query[0] == '\0') {
+        return gh_client_error_response("error: query arg is NULL or empty");
+    }
+    if (opts != NULL && opts->per_page > GH_CLIENT_PER_PAGE_MAX) {
+        return gh_client_error_response("error: per_page must be <= 100");
+    }
+
+    char *encoded = gh_client_url_encode_segment(query);
+    if (encoded == NULL) {
+        return gh_client_error_response("error: unable to encode query");
+    }
+
+    char url[DEFAULT_URL_SIZE] = {0};
+    int written = snprintf(url, sizeof(url), "%s?q=%s",
+                           GH_API_SEARCH_REPOS_URL, encoded);
+    free(encoded);
+    if (written < 0 || (size_t)written >= sizeof(url)) {
+        return gh_client_error_response("error: search query too long");
+    }
+    size_t used = (size_t)written;
+    if (gh_client_search_append_params(url, sizeof(url), &used, opts) != 0) {
+        return gh_client_error_response("error: search query too long");
+    }
+
+    gh_client_response_t *response = gh_client_response_new();
+    if (response == NULL) {
+        return NULL;
+    }
+
+    struct curl_slist *chunk = NULL;
+    chunk = curl_slist_append(chunk, GH_REQ_JSON_HEADER);
+    if (include_token && client->token_header != NULL) {
+        chunk = curl_slist_append(chunk, client->token_header);
+    }
+    chunk = curl_slist_append(chunk, GH_REQ_VER_HEADER);
+    chunk = curl_slist_append(chunk, client->user_agent);
+
+    gh_set_basic_curl_config(client, client->curl, chunk, url, response);
+    curl_easy_setopt(client->curl, CURLOPT_FOLLOWLOCATION, 1L);
+    CURLcode res = curl_easy_perform(client->curl);
+    return gh_client_finish(client->curl, response, res, chunk);
+}
+
+gh_client_response_t*
+gh_client_search_repositories(gh_client_t *client, const char *query,
+                              const gh_client_search_repositories_opts_t *opts)
+{
+    return gh_client_search_repositories_impl(client, query, opts, 1);
+}
+
+gh_client_response_t*
+gh_client_search_repositories_public(const char *query,
+                                     const gh_client_search_repositories_opts_t *opts)
+{
+    gh_client_t client;
+    memset(&client, 0, sizeof(client));
+    client.curl = curl_easy_init();
+    if (client.curl == NULL) {
+        return gh_client_error_response("error: unable to initialize curl");
+    }
+    char user_agent[] = "User-Agent: bd-gh-c-lib";
+    client.user_agent = user_agent;
+    gh_client_response_t *response = gh_client_search_repositories_impl(&client, query, opts, 0);
+    curl_easy_cleanup(client.curl);
+    return response;
+}
+
 gh_client_response_t*
 gh_client_repo_release_asset_update(gh_client_t *client, const char *owner, const char *repo,
                                   const unsigned int asset_id,

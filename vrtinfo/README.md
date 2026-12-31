@@ -48,7 +48,7 @@
 | `ping` | `pong, name, pid, uptime_ms` |
 | `uptime` | `start_unix_ms, uptime_ms, uptime_s` |
 | `caps` | `v, cmds[], write_cmds[], max_req, max_resp`；`write_cmds[]` 是会修改状态/触发动作的命令，`help` 里以 `*` 标记 |
-| `info` | `pid, name, exe, args[], start_unix_ms, uptime_ms, os, arch, cc, v_version, v_hash, tid, thread` |
+| `info` | `pid, name, exe, args[], start_unix_ms, uptime_ms, os, arch, cc, v_version, v_hash, tid, thread, open_files` |
 | `gc.stats` | `gc_no, free_space_divisor, full_freq, is_disabled, non_gc_bytes, inuse, free_bytes, unmapped, total_bytes, bytes_since_gc, obtained_from_os, gc_parallel, cur_thread_registered` |
 | `gc.collect` | `pending_before, finalized, pending_after, heap_before/after, free_before/after, obtained_before/after`（显式 full GC + finalizer，会暂停进程；用于判断不可达但未回收的对象） |
 | `gc.dump` | `done`（调用 BDWGC `GC_dump()`，输出到进程 stderr；输出可能很大，只读诊断） |
@@ -62,6 +62,8 @@
 | `mem` | `rss_bytes, vm_size_bytes`（Linux `/proc/self/status`；其他平台返回 1006） |
 | `fibers` | `count, fibers[]`；每项 `id, mcid, state, pkreason, stksz, used_stksz`（`state`: `nostack`/`runnable`/`executing`/`waiting`/`finished`；`emucobypth` 构建返回 1006） |
 | `profiler.get_leaks` | `enabled, limit, count, returned, truncated, live_bytes, peak_bytes, total_allocs, total_frees, leaks[]`；每项 `ptr, ptr_hex, size, frame, file, line, timestamp`；可选 `{"limit":N}`（默认 1000，最大 5000）；只读 |
+
+`info` 的 `open_files`：Linux、macOS、Android 返回进程打开的文件描述符数，Windows 返回进程句柄数（`GetProcessHandleCount`）；不支持或获取失败时为 `null`。
 
 `profiler.get_leaks` 依赖运行期 profiler 已被启用（`v.profiler.profiler_enable()`，通常配合 `use_profiler_allocator()`）；未启用时返回 `enabled:false, count:0`。
 

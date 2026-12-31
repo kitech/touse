@@ -50,6 +50,7 @@ extern "C" {
 #define GH_API_USERS_URL  GH_API_BASE_URL "/users/"
 #define GH_API_ISSUE_URL  GH_API_BASE_URL "/issue"
 #define GH_API_ISSUES_URL GH_API_BASE_URL "/issues"
+#define GH_API_SEARCH_REPOS_URL GH_API_BASE_URL "/search/repositories"
 
 #define GH_MAX_URL_LEN 2048
 
@@ -289,6 +290,17 @@ typedef struct {
     unsigned int per_page;
     char *page_url;
 } gh_client_req_list_opts_t;
+
+/**
+ * Options for repository search (GET /search/repositories).
+ * sort/order may be NULL; per_page/page 0 means omit.
+ */
+typedef struct {
+    const char *sort;
+    const char *order;
+    unsigned int per_page;
+    unsigned int page;
+} gh_client_search_repositories_opts_t;
 
 /**
  * Structure used to pass pagination settings.
@@ -542,6 +554,22 @@ gh_client_repo_list_by_org_name(gh_client_t *client, const char *owner,
 gh_client_response_t*
 gh_client_repo_get(gh_client_t *client, const char *owner, const char *repo,
                    const gh_client_req_list_opts_t *opts);
+
+/**
+ * Search repositories using the client's credentials.
+ * Response memory must be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_search_repositories(gh_client_t *client, const char *query,
+                              const gh_client_search_repositories_opts_t *opts);
+
+/**
+ * Anonymous repository search; never sends Authorization.
+ * Response memory must be freed by the caller.
+ */
+gh_client_response_t*
+gh_client_search_repositories_public(const char *query,
+                                     const gh_client_search_repositories_opts_t *opts);
 
 /**
  * Create new repository in the given organization (owner).

@@ -393,6 +393,8 @@ static int psq_fd_count(int pid) {
         n++;
     }
     closedir(d);
+    // opendir's own descriptor is listed when reading this process's fd directory.
+    if (pid == (int)getpid() && n > 0) n--;
     return n;
 }
 
@@ -972,7 +974,12 @@ int psutil_proc_terminal(int pid, char* o, int c) { (void)pid;(void)o;(void)c; r
 int psutil_proc_cpu_times(int pid, double* a, double* b, double* c, double* d, double* e) { (void)pid;(void)a;(void)b;(void)c;(void)d;(void)e; return psq_osx_unsupported(); }
 int psutil_proc_ctx_switches(int pid, unsigned long long* a, unsigned long long* b) { (void)pid;(void)a;(void)b; return psq_osx_unsupported(); }
 int psutil_proc_num_threads(int pid) { (void)pid; return PSUTIL_UNSUPPORTED; }
-int psutil_proc_num_fds(int pid) { (void)pid; return PSUTIL_UNSUPPORTED; }
+int psutil_proc_num_fds(int pid) {
+    if (!psutil_os_pid_exists(pid)) return PSUTIL_NO_PROC;
+    int bytes = proc_pidinfo(pid, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (bytes < 0) return psq_errno(errno);
+    return bytes / (int)sizeof(struct proc_fdinfo);
+}
 int psutil_proc_num_handles(int pid) { (void)pid; return PSUTIL_UNSUPPORTED; }
 int psutil_proc_nice(int pid, int* o) { (void)pid;(void)o; return psq_osx_unsupported(); }
 int psutil_proc_set_nice(int pid, int v) { (void)pid;(void)v; return psq_osx_unsupported(); }

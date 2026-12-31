@@ -57,6 +57,8 @@ fn C.gh_client_octocat_says(client voidptr) &Response
 // Repo
 fn C.gh_client_repo_list_by_org_name(client voidptr, owner &char, opts &ReqListOpts) &Response
 fn C.gh_client_repo_get(client voidptr, owner &char, repo &char, opts &ReqListOpts) &Response
+fn C.gh_client_search_repositories(client voidptr, query &char, opts &SearchRepositoriesOpts) &Response
+fn C.gh_client_search_repositories_public(query &char, opts &SearchRepositoriesOpts) &Response
 fn C.gh_client_repo_create(client voidptr, owner &char, data &char) &Response
 fn C.gh_client_repo_create_personal(client voidptr, data &char) &Response
 fn C.gh_client_repo_create_from_template(client voidptr, template_owner &char, template_repo &char, data &char) &Response
@@ -173,6 +175,22 @@ pub struct RateLimitData {
 pub struct ReqListOpts {
     per_page  u32
     page_url  &char
+}
+
+pub struct SearchRepositoriesOpts {
+    sort     &char
+    order    &char
+    per_page u32
+    page     u32
+}
+
+pub fn default_search_repositories_opts() SearchRepositoriesOpts {
+    return SearchRepositoriesOpts{
+        sort: unsafe { nil }
+        order: unsafe { nil }
+        per_page: 0
+        page: 0
+    }
 }
 
 pub struct ReqListCursorOpts {
@@ -631,6 +649,14 @@ pub fn (c &Client) repo_list_by_org_name(owner string, opts &ReqListOpts) &Respo
 
 pub fn (c &Client) repo_get(owner string, repo string, opts &ReqListOpts) &Response {
     return C.gh_client_repo_get(c.ptr, &char(owner.str), &char(repo.str), opts)
+}
+
+pub fn (c &Client) search_repositories(query string, opts &SearchRepositoriesOpts) &Response {
+    return C.gh_client_search_repositories(c.ptr, &char(query.str), opts)
+}
+
+pub fn search_repositories_public(query string, opts &SearchRepositoriesOpts) &Response {
+    return C.gh_client_search_repositories_public(&char(query.str), opts)
 }
 
 pub fn (c &Client) repo_create(owner string, data string) &Response {

@@ -44,6 +44,31 @@ Clean up after use.
 gh_client_free(client);
 ```
 
+### Search repositories
+
+`search_repositories_public()` searches public repositories anonymously
+(no token/client required) and never sends `Authorization`:
+
+```c
+gh_client_search_repositories_opts_t opts = {
+    .sort = "stars",
+    .order = "desc",
+    .per_page = 30,
+};
+gh_client_response_t *res =
+    gh_client_search_repositories_public("ripgrep", &opts);
+```
+
+Authenticated clients can call
+`gh_client_search_repositories(client, query, &opts)`.
+
+In V:
+
+```v
+opts := github.default_search_repositories_opts()
+res := github.search_repositories_public('ripgrep', &opts)
+```
+
 ### Proxy
 
 ```c

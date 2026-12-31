@@ -59,6 +59,22 @@ fn json_opt_str(name string, v string) string {
 	return '"${name}":${jstr(v)}'
 }
 
+fn json_opt_i64(name string, v i64) string {
+	if v < 0 {
+		return '"${name}":null'
+	}
+	return '"${name}":${v}'
+}
+
+fn open_files_count() i64 {
+	$if windows {
+		n := psutil.process_num_handles(os.getpid()) or { return -1 }
+		return i64(n)
+	}
+	n := psutil.process_num_fds(os.getpid()) or { return -1 }
+	return i64(n)
+}
+
 pub fn ping_data() string {
 	return jobj(
 		'"pong":true',
@@ -117,6 +133,7 @@ pub fn info_data() string {
 		'"v_hash":${jstr(vcp.vc_verhash())}',
 		'"tid":${vcp.gettid()}',
 		'"thread":${jstr(vcp.get_currth_name())}',
+		json_opt_i64('open_files', open_files_count()),
 	)
 }
 
