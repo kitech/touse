@@ -8,37 +8,8 @@ module libcfd
 #flag -ldl -lpthread -lm
 #include "libcfd-rsc.h"
 
-// Out-param shims for cfd_result return-by-value.
-// V module codegen misreads C-typedef struct values/fields in module code, so
-// we fill a local out-param via macro and read fields via C accessor macros.
-#flag -Dlibcfd_res_code(r)=((r)->code)
-#flag -Dlibcfd_res_errmsg(r)=((r)->errmsg)
-#flag -Dlibcfd_res_data(r)=((r)->data)
-#flag -Dlibcfd_res_len(r)=((r)->len)
-#flag -Dlibcfd_shim_quick_tunnel_create(o,a,b)=(*(o)=cfd_quick_tunnel_create(a,b))
-#flag -Dlibcfd_shim_named_tunnel_from_file(o,a,b)=(*(o)=cfd_named_tunnel_from_file(a,b))
-#flag -Dlibcfd_shim_named_tunnel_from_token(o,a,b)=(*(o)=cfd_named_tunnel_from_token(a,b))
-#flag -Dlibcfd_shim_tunnel_from_json(o,a,b)=(*(o)=cfd_tunnel_from_json(a,b))
-#flag -Dlibcfd_shim_tunnel_to_json(o,a)=(*(o)=cfd_tunnel_to_json(a))
-#flag -Dlibcfd_shim_tunnel_url(o,a)=(*(o)=cfd_tunnel_url(a))
-#flag -Dlibcfd_shim_tunnel_kind(o,a,b)=(*(o)=cfd_tunnel_kind(a,b))
-#flag -Dlibcfd_shim_tunnel_name(o,a)=(*(o)=cfd_tunnel_name(a))
-#flag -Dlibcfd_shim_tunnel_hostname(o,a)=(*(o)=cfd_tunnel_hostname(a))
-#flag -Dlibcfd_shim_tunnel_endpoint(o,a)=(*(o)=cfd_tunnel_endpoint(a))
-#flag -Dlibcfd_shim_tunnel_secret(o,a)=(*(o)=cfd_tunnel_secret(a))
-#flag -Dlibcfd_shim_tunnel_identifier(o,a)=(*(o)=cfd_tunnel_identifier(a))
-#flag -Dlibcfd_shim_tunnel_account_tag(o,a)=(*(o)=cfd_tunnel_account_tag(a))
-#flag -Dlibcfd_shim_origin_new(o,a,b,c)=(*(o)=cfd_origin_new(a,b,c))
-#flag -Dlibcfd_shim_origin_new_http_stream(o,a,b,c)=(*(o)=cfd_origin_new_http_stream(a,b,c))
-#flag -Dlibcfd_shim_origin_set_websocket(o,a,b,c)=(*(o)=cfd_origin_set_websocket(a,b,c))
-#flag -Dlibcfd_shim_origin_set_websocket_stream(o,a,b,c)=(*(o)=cfd_origin_set_websocket_stream(a,b,c))
-#flag -Dlibcfd_shim_origin_set_tcp(o,a,b,c)=(*(o)=cfd_origin_set_tcp(a,b,c))
-#flag -Dlibcfd_shim_origin_set_tcp_stream(o,a,b,c)=(*(o)=cfd_origin_set_tcp_stream(a,b,c))
-#flag -Dlibcfd_shim_connector_new(o,a,b)=(*(o)=cfd_connector_new(a,b))
-#flag -Dlibcfd_shim_stop_new(o,a)=(*(o)=cfd_stop_new(a))
-#flag -Dlibcfd_shim_run(o,a,b,c,d)=(*(o)=cfd_run(a,b,c,d))
-#flag -Dlibcfd_shim_stream_from_tcp_fd(o,a,b)=(*(o)=cfd_stream_from_tcp_fd(a,b))
-#flag -Dlibcfd_shim_websocket_accept(o,a)=(*(o)=cfd_websocket_accept(a))
+// cfd_result.errmsg/data are owned by the library and freed by cfd_free_result().
+// All unwrap_* helpers copy data into V memory before calling cfd_free_result().
 
 pub enum Code {
 	ok     = 0
@@ -71,9 +42,7 @@ pub enum SocketPurpose {
 }
 
 // Mirrors `struct cfd_result` from libcfd-rsc.h (layout-compatible). Must stay in sync.
-// NOTE: V module codegen can misread fields when a C-typedef struct is returned by value
-// from a C function. We therefore obtain results via out-param shim macros (see #flag -D
-// libcfd_shim_* above) and read fields from the local out-param struct.
+// NOTE: errmsg/data are owned by the library; copy them before cfd_free_result().
 @[typedef]
 pub struct C.cfd_result {
 pub mut:
@@ -148,42 +117,40 @@ struct EdgeOptionsRaw {
 fn C.cfd_last_error() &char
 fn C.cfd_version() &char
 fn C.cfd_free_result(result &C.cfd_result)
-fn C.libcfd_res_code(r &C.cfd_result) i64
-fn C.libcfd_res_errmsg(r &C.cfd_result) &char
-fn C.libcfd_res_data(r &C.cfd_result) voidptr
-fn C.libcfd_res_len(r &C.cfd_result) usize
+fn C.cfd_connector_new(options voidptr, out_handle &voidptr) C.cfd_result
+fn C.cfd_named_tunnel_from_file(path &char, out_handle &voidptr) C.cfd_result
+fn C.cfd_named_tunnel_from_token(token &char, out_handle &voidptr) C.cfd_result
+fn C.cfd_origin_new(http voidptr, userdata voidptr, out_handle &voidptr) C.cfd_result
+fn C.cfd_origin_new_http_stream(http voidptr, userdata voidptr, out_handle &voidptr) C.cfd_result
+fn C.cfd_origin_set_tcp(origin voidptr, tcp voidptr, userdata voidptr) C.cfd_result
+fn C.cfd_origin_set_tcp_stream(origin voidptr, tcp voidptr, userdata voidptr) C.cfd_result
+fn C.cfd_origin_set_websocket(origin voidptr, ws voidptr, userdata voidptr) C.cfd_result
+fn C.cfd_origin_set_websocket_stream(origin voidptr, ws voidptr, userdata voidptr) C.cfd_result
+fn C.cfd_quick_tunnel_create(options voidptr, out_handle &voidptr) C.cfd_result
+fn C.cfd_run(connector voidptr, tunnel voidptr, origin voidptr, stop voidptr) C.cfd_result
+fn C.cfd_stop_new(out_handle &voidptr) C.cfd_result
+fn C.cfd_stream_from_tcp_fd(fd int, out_handle &voidptr) C.cfd_result
+fn C.cfd_tunnel_account_tag(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_endpoint(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_from_json(json &char, out_handle &voidptr) C.cfd_result
+fn C.cfd_tunnel_hostname(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_identifier(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_kind(tunnel voidptr, out_kind &int) C.cfd_result
+fn C.cfd_tunnel_name(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_secret(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_to_json(tunnel voidptr) C.cfd_result
+fn C.cfd_tunnel_url(tunnel voidptr) C.cfd_result
+fn C.cfd_websocket_accept(challenge_key &char) C.cfd_result
 
-fn C.libcfd_shim_quick_tunnel_create(out &C.cfd_result, options voidptr, out_handle &voidptr)
-fn C.libcfd_shim_named_tunnel_from_file(out &C.cfd_result, path &char, out_handle &voidptr)
-fn C.libcfd_shim_named_tunnel_from_token(out &C.cfd_result, token &char, out_handle &voidptr)
-fn C.libcfd_shim_tunnel_from_json(out &C.cfd_result, json &char, out_handle &voidptr)
-fn C.libcfd_shim_tunnel_to_json(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_url(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_kind(out &C.cfd_result, tunnel voidptr, out_kind &int)
-fn C.libcfd_shim_tunnel_name(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_hostname(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_endpoint(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_secret(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_identifier(out &C.cfd_result, tunnel voidptr)
-fn C.libcfd_shim_tunnel_account_tag(out &C.cfd_result, tunnel voidptr)
 fn C.cfd_tunnel_free(tunnel voidptr)
 
-fn C.libcfd_shim_origin_new(out &C.cfd_result, http voidptr, userdata voidptr, out_handle &voidptr)
-fn C.libcfd_shim_origin_new_http_stream(out &C.cfd_result, http voidptr, userdata voidptr, out_handle &voidptr)
-fn C.libcfd_shim_origin_set_websocket(out &C.cfd_result, origin voidptr, ws voidptr, userdata voidptr)
-fn C.libcfd_shim_origin_set_websocket_stream(out &C.cfd_result, origin voidptr, ws voidptr, userdata voidptr)
-fn C.libcfd_shim_origin_set_tcp(out &C.cfd_result, origin voidptr, tcp voidptr, userdata voidptr)
-fn C.libcfd_shim_origin_set_tcp_stream(out &C.cfd_result, origin voidptr, tcp voidptr, userdata voidptr)
 fn C.cfd_origin_free(origin voidptr)
 
-fn C.libcfd_shim_connector_new(out &C.cfd_result, options voidptr, out_handle &voidptr)
 fn C.cfd_connector_free(connector voidptr)
 
-fn C.libcfd_shim_stop_new(out &C.cfd_result, out_handle &voidptr)
 fn C.cfd_stop_fire(stop voidptr)
 fn C.cfd_stop_free(stop voidptr)
 
-fn C.libcfd_shim_run(out &C.cfd_result, connector voidptr, tunnel voidptr, origin voidptr, stop voidptr)
 
 fn C.cfd_http_respond(responder voidptr, status int, headers voidptr, header_count usize, body &u8, body_len usize)
 fn C.cfd_http_respond_stream(responder voidptr, status int, headers voidptr, header_count usize, read voidptr, close voidptr, userdata voidptr, content_length u64)
@@ -198,10 +165,8 @@ fn C.cfd_ws_fail(responder voidptr, message &char)
 fn C.cfd_tcp_stream(responder voidptr, stream voidptr)
 fn C.cfd_tcp_fail(responder voidptr, message &char)
 
-fn C.libcfd_shim_stream_from_tcp_fd(out &C.cfd_result, fd int, out_handle &voidptr)
 fn C.cfd_stream_free(stream voidptr)
 
-fn C.libcfd_shim_websocket_accept(out &C.cfd_result, challenge_key &char)
 
 // --- V-side models ---
 
@@ -310,7 +275,7 @@ fn cstr_to_vstring(p &char) string {
 
 fn result_error(r &C.cfd_result) IError {
 	mut msg := ''
-	emsg := C.libcfd_res_errmsg(r)
+	emsg := r.errmsg
 	if emsg != unsafe { nil } {
 		msg = unsafe { cstring_to_vstring(emsg) }
 	}
@@ -318,7 +283,7 @@ fn result_error(r &C.cfd_result) IError {
 		msg = last_error()
 	}
 	if msg == '' {
-		code := C.libcfd_res_code(r)
+		code := r.code
 		msg = 'cfd error code=${code}'
 	}
 	C.cfd_free_result(r)
@@ -326,7 +291,7 @@ fn result_error(r &C.cfd_result) IError {
 }
 
 fn unwrap_void(r &C.cfd_result) ! {
-	code := C.libcfd_res_code(r)
+	code := r.code
 	if code == i64(Code.ok) {
 		C.cfd_free_result(r)
 		return
@@ -335,36 +300,30 @@ fn unwrap_void(r &C.cfd_result) ! {
 }
 
 fn unwrap_string(r &C.cfd_result) !string {
-	code := C.libcfd_res_code(r)
+	code := r.code
 	if code != i64(Code.ok) {
 		return result_error(r)
 	}
-	data := C.libcfd_res_data(r)
-	len := C.libcfd_res_len(r)
+	data := r.data
+	len := r.len
 	if data == unsafe { nil } || len == 0 {
 		C.cfd_free_result(r)
 		return ''
 	}
-	mut n := int(len)
 	// data for string results is NUL-terminated and len includes trailing NUL.
-	mut buf := []u8{len: n}
-	unsafe { vmemcpy(buf.data, data, n) }
-	if n > 0 && buf[n - 1] == 0 {
-		n--
-		buf = buf[..n]
-	}
-	s := buf.bytestr()
+	// Copy before cfd_free_result, since vstring_with_len/tos() would borrow r.data.
+	s := unsafe { cstring_to_vstring(&char(data)) }
 	C.cfd_free_result(r)
 	return s
 }
 
 fn unwrap_bytes(r &C.cfd_result) ![]u8 {
-	code := C.libcfd_res_code(r)
+	code := r.code
 	if code != i64(Code.ok) {
 		return result_error(r)
 	}
-	data := C.libcfd_res_data(r)
-	len := C.libcfd_res_len(r)
+	data := r.data
+	len := r.len
 	if data == unsafe { nil } || len == 0 {
 		C.cfd_free_result(r)
 		return []u8{}
@@ -376,7 +335,7 @@ fn unwrap_bytes(r &C.cfd_result) ![]u8 {
 }
 
 fn unwrap_ptr(r &C.cfd_result, ptr voidptr) !voidptr {
-	code := C.libcfd_res_code(r)
+	code := r.code
 	if code != i64(Code.ok) {
 		return result_error(r)
 	}
@@ -414,32 +373,28 @@ pub fn Tunnel.quick(opts QuickTunnelOptions) !Tunnel {
 		c_opts.configure_socket_userdata = voidptr(&config_box)
 	}
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_quick_tunnel_create(&r, voidptr(&c_opts), &out)
+	r := C.cfd_quick_tunnel_create(voidptr(&c_opts), &out)
 	ptr := unwrap_ptr(&r, out)!
 	return Tunnel{ptr: ptr}
 }
 
 pub fn Tunnel.named_from_file(path string) !Tunnel {
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_named_tunnel_from_file(&r, &char(path.str), &out)
+	r := C.cfd_named_tunnel_from_file(&char(path.str), &out)
 	ptr := unwrap_ptr(&r, out)!
 	return Tunnel{ptr: ptr}
 }
 
 pub fn Tunnel.named_from_token(token string) !Tunnel {
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_named_tunnel_from_token(&r, &char(token.str), &out)
+	r := C.cfd_named_tunnel_from_token(&char(token.str), &out)
 	ptr := unwrap_ptr(&r, out)!
 	return Tunnel{ptr: ptr}
 }
 
 pub fn Tunnel.from_json(json string) !Tunnel {
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_from_json(&r, &char(json.str), &out)
+	r := C.cfd_tunnel_from_json(&char(json.str), &out)
 	ptr := unwrap_ptr(&r, out)!
 	return Tunnel{ptr: ptr}
 }
@@ -449,58 +404,49 @@ pub fn (t Tunnel) is_valid() bool {
 }
 
 pub fn (t Tunnel) url() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_url(&r, t.ptr)
+	r := C.cfd_tunnel_url(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) kind() !TunnelKind {
 	mut out := int(0)
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_kind(&r, t.ptr, &out)
+	r := C.cfd_tunnel_kind(t.ptr, &out)
 	unwrap_void(&r)!
 	return unsafe { TunnelKind(out) }
 }
 
 pub fn (t Tunnel) name() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_name(&r, t.ptr)
+	r := C.cfd_tunnel_name(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) hostname() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_hostname(&r, t.ptr)
+	r := C.cfd_tunnel_hostname(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) endpoint() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_endpoint(&r, t.ptr)
+	r := C.cfd_tunnel_endpoint(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) secret() ![]u8 {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_secret(&r, t.ptr)
+	r := C.cfd_tunnel_secret(t.ptr)
 	return unwrap_bytes(&r)
 }
 
 pub fn (t Tunnel) identifier() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_identifier(&r, t.ptr)
+	r := C.cfd_tunnel_identifier(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) account_tag() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_account_tag(&r, t.ptr)
+	r := C.cfd_tunnel_account_tag(t.ptr)
 	return unwrap_string(&r)
 }
 
 pub fn (t Tunnel) to_json() !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_tunnel_to_json(&r, t.ptr)
+	r := C.cfd_tunnel_to_json(t.ptr)
 	return unwrap_string(&r)
 }
 
@@ -520,8 +466,7 @@ mut:
 
 pub fn StopToken.new() !StopToken {
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_stop_new(&r, &out)
+	r := C.cfd_stop_new(&out)
 	ptr := unwrap_ptr(&r, out)!
 	return StopToken{ptr: ptr}
 }
@@ -676,8 +621,7 @@ pub fn Connector.new(opts EdgeOptions) !Connector {
 	}
 
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_connector_new(&r, voidptr(&c_opts), &out)
+	r := C.cfd_connector_new(voidptr(&c_opts), &out)
 	ptr := unwrap_ptr(&r, out) or {
 		if conn.connected_box != unsafe { nil } { unsafe { free(conn.connected_box) } }
 		if conn.remote_box != unsafe { nil } { unsafe { free(conn.remote_box) } }
@@ -716,8 +660,7 @@ mut:
 
 pub fn Stream.from_tcp_fd(fd int) !Stream {
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_stream_from_tcp_fd(&r, fd, &out)
+	r := C.cfd_stream_from_tcp_fd(fd, &out)
 	ptr := unwrap_ptr(&r, out)!
 	return Stream{ptr: ptr}
 }
@@ -1211,8 +1154,7 @@ pub fn Origin.new_http(handler HttpHandler, userdata voidptr) !Origin {
 	}
 	box := &HttpHandlerBox{handler: handler, userdata: userdata}
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_new(&r, voidptr(libcfd_http_trampoline), voidptr(box), &out)
+	r := C.cfd_origin_new(voidptr(libcfd_http_trampoline), voidptr(box), &out)
 	ptr := unwrap_ptr(&r, out) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1228,8 +1170,7 @@ pub fn Origin.new_http_stream(handler HttpStreamHandler, userdata voidptr) !Orig
 	}
 	box := &HttpStreamHandlerBox{handler: handler, userdata: userdata}
 	mut out := unsafe { nil }
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_new_http_stream(&r, voidptr(libcfd_http_stream_trampoline), voidptr(box), &out)
+	r := C.cfd_origin_new_http_stream(voidptr(libcfd_http_stream_trampoline), voidptr(box), &out)
 	ptr := unwrap_ptr(&r, out) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1244,13 +1185,11 @@ pub fn (mut o Origin) set_websocket(handler WsHandler, userdata voidptr) ! {
 		return error('origin is null')
 	}
 	if handler == unsafe { nil } {
-		mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-		C.libcfd_shim_origin_set_websocket(&r, o.ptr, unsafe { nil }, unsafe { nil })
+		r := C.cfd_origin_set_websocket(o.ptr, unsafe { nil }, unsafe { nil })
 		return unwrap_void(&r)
 	}
 	box := &WsHandlerBox{handler: handler, userdata: userdata}
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_set_websocket(&r, o.ptr, voidptr(libcfd_ws_trampoline), voidptr(box))
+	r := C.cfd_origin_set_websocket(o.ptr, voidptr(libcfd_ws_trampoline), voidptr(box))
 	unwrap_void(&r) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1263,13 +1202,11 @@ pub fn (mut o Origin) set_websocket_stream(handler WsStreamHandler, userdata voi
 		return error('origin is null')
 	}
 	if handler == unsafe { nil } {
-		mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-		C.libcfd_shim_origin_set_websocket_stream(&r, o.ptr, unsafe { nil }, unsafe { nil })
+		r := C.cfd_origin_set_websocket_stream(o.ptr, unsafe { nil }, unsafe { nil })
 		return unwrap_void(&r)
 	}
 	box := &WsStreamHandlerBox{handler: handler, userdata: userdata}
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_set_websocket_stream(&r, o.ptr, voidptr(libcfd_ws_stream_trampoline), voidptr(box))
+	r := C.cfd_origin_set_websocket_stream(o.ptr, voidptr(libcfd_ws_stream_trampoline), voidptr(box))
 	unwrap_void(&r) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1282,13 +1219,11 @@ pub fn (mut o Origin) set_tcp(handler TcpHandler, userdata voidptr) ! {
 		return error('origin is null')
 	}
 	if handler == unsafe { nil } {
-		mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-		C.libcfd_shim_origin_set_tcp(&r, o.ptr, unsafe { nil }, unsafe { nil })
+		r := C.cfd_origin_set_tcp(o.ptr, unsafe { nil }, unsafe { nil })
 		return unwrap_void(&r)
 	}
 	box := &TcpHandlerBox{handler: handler, userdata: userdata}
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_set_tcp(&r, o.ptr, voidptr(libcfd_tcp_trampoline), voidptr(box))
+	r := C.cfd_origin_set_tcp(o.ptr, voidptr(libcfd_tcp_trampoline), voidptr(box))
 	unwrap_void(&r) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1301,13 +1236,11 @@ pub fn (mut o Origin) set_tcp_stream(handler TcpStreamHandler, userdata voidptr)
 		return error('origin is null')
 	}
 	if handler == unsafe { nil } {
-		mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-		C.libcfd_shim_origin_set_tcp_stream(&r, o.ptr, unsafe { nil }, unsafe { nil })
+		r := C.cfd_origin_set_tcp_stream(o.ptr, unsafe { nil }, unsafe { nil })
 		return unwrap_void(&r)
 	}
 	box := &TcpStreamHandlerBox{handler: handler, userdata: userdata}
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_origin_set_tcp_stream(&r, o.ptr, voidptr(libcfd_tcp_stream_trampoline), voidptr(box))
+	r := C.cfd_origin_set_tcp_stream(o.ptr, voidptr(libcfd_tcp_stream_trampoline), voidptr(box))
 	unwrap_void(&r) or {
 		unsafe { free(voidptr(box)) }
 		return err
@@ -1331,8 +1264,7 @@ pub fn (mut o Origin) free() {
 // --- High-level helpers ---
 
 pub fn websocket_accept(key string) !string {
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_websocket_accept(&r, &char(key.str))
+	r := C.cfd_websocket_accept(&char(key.str))
 	return unwrap_string(&r)
 }
 
@@ -1340,7 +1272,6 @@ pub fn run(conn Connector, tun Tunnel, origin Origin, stop StopToken) ! {
 	if conn.ptr == unsafe { nil } || tun.ptr == unsafe { nil } || origin.ptr == unsafe { nil } || stop.ptr == unsafe { nil } {
 		return error('connector/tunnel/origin/stop must be valid')
 	}
-	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}
-	C.libcfd_shim_run(&r, conn.ptr, tun.ptr, origin.ptr, stop.ptr)
+	r := C.cfd_run(conn.ptr, tun.ptr, origin.ptr, stop.ptr)
 	return unwrap_void(&r)
 }

@@ -60,7 +60,7 @@ typedef struct cfd_result {
 - `unwrap_ptr()`：校验 code 后释放 result，返回 out 指针（NULL 视为错误）。
 - 错误消息优先级：`errmsg` -> `cfd_last_error()` -> `code=<n>`。
 
-> 实现说明：为规避当前 V 0.5.0(20261206) 在模块上下文中对 C typedef `cfd_result` 按值返回/字段读取的 codegen 不稳定问题，内部通过 out-param shim 宏接收结果，并用 C accessor 宏读取 `code/errmsg/data/len` 后再解包；对外 API/语义不变。
+> 实现说明：`cfd_result.data` / `errmsg` 由库持有，`cfd_free_result()` 会释放它们；因此必须先复制数据（`cstring_to_vstring`/`vmemcpy`）再释放，避免悬垂指针（use-after-free）。字符串结果用 `cstring_to_vstring` 拷贝，字节结果用 `vmemcpy` 按长度拷贝；对外 API/语义不变。
 
 ## 备注
 
