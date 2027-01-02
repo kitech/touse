@@ -158,6 +158,8 @@ pub enum RecordType {
     RT_TXT    = C.MDNS_RECORDTYPE_TXT
     RT_AAAA   = C.MDNS_RECORDTYPE_AAAA
     RT_SRV    = C.MDNS_RECORDTYPE_SRV
+    RT_OPT    = 41  // EDNS
+    RT_NSEC   = 47  // mDNS negative response
     RT_ANY    = C.MDNS_RECORDTYPE_ANY
 }
 

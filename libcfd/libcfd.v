@@ -251,8 +251,10 @@ pub:
 
 pub struct QuickTunnelOptions {
 pub mut:
-	service_url     string
-	http_timeout_ms u64
+	service_url               string
+	http_timeout_ms           u64
+	configure_socket          fn (info &SocketInfo, userdata voidptr) int = unsafe { nil }
+	configure_socket_userdata voidptr
 }
 
 pub struct EdgeOptions {
@@ -397,10 +399,19 @@ pub fn Tunnel.quick(opts QuickTunnelOptions) !Tunnel {
 		service_url:               unsafe { nil }
 		http_timeout_ms:           opts.http_timeout_ms
 		configure_socket:          unsafe { nil }
-		configure_socket_userdata: unsafe { nil }
+		configure_socket_userdata: opts.configure_socket_userdata
 	}
 	if opts.service_url != '' {
 		c_opts.service_url = &char(opts.service_url.str)
+	}
+	mut config_box := ConfigureSocketBox{}
+	if opts.configure_socket != unsafe { nil } {
+		config_box = ConfigureSocketBox{
+			handler:  opts.configure_socket
+			userdata: opts.configure_socket_userdata
+		}
+		c_opts.configure_socket = voidptr(libcfd_configure_socket_trampoline)
+		c_opts.configure_socket_userdata = voidptr(&config_box)
 	}
 	mut out := unsafe { nil }
 	mut r := C.cfd_result{errmsg: unsafe{nil}, data: unsafe{nil}}

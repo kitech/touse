@@ -231,7 +231,18 @@ fn parse_record(rtype RecordType, data voidptr, size usize, offset usize, length
 			if val > 1 { dump('$val $txts') }
             if val > 0 { res.data.txt = txts[0] }
 		}
-        else { dump('todo $itype $rtype') }
+        .RT_ANY {
+            dump('todo mdns record type $itype $rtype (not parsed)')
+        }
+        .RT_NSEC {
+            dump('todo mdns record type $itype $rtype (not parsed)')
+        }
+        .RT_OPT {
+            dump('todo mdns record type $itype $rtype (not parsed)')
+        }
+        else {
+            dump('todo mdns record type $itype $rtype (unknown, not parsed)')
+        }
     }
 
     return res

@@ -60,6 +60,14 @@ typedef struct cfd_result {
 - `unwrap_ptr()`：校验 code 后释放 result，返回 out 指针（NULL 视为错误）。
 - 错误消息优先级：`errmsg` -> `cfd_last_error()` -> `code=<n>`。
 
+> 实现说明：为规避当前 V 0.5.0(20261206) 在模块上下文中对 C typedef `cfd_result` 按值返回/字段读取的 codegen 不稳定问题，内部通过 out-param shim 宏接收结果，并用 C accessor 宏读取 `code/errmsg/data/len` 后再解包；对外 API/语义不变。
+
+## 备注
+
+- `QuickTunnelOptions` 封装了 `service_url`/`http_timeout_ms`/`configure_socket`（本地测试不创建 quick tunnel）。
+- `EdgeOptions.on_remote_config` 收到的是解析后的 `RemoteConfig`（从 JSON 事件解析）。
+- origin websocket handler 需要自行完成 RFC6455 握手/帧处理（库只交付字节流）；可用 `libcfd.websocket_accept(key)` 计算 `Sec-WebSocket-Accept`。
+
 ## 注意事项（与 C 头一致）
 
 - `cfd_quick_tunnel_create()` / `cfd_run()` 会阻塞内部 runtime；不要在已有 Tokio runtime 线程中调用。
